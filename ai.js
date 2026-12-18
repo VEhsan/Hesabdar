@@ -121,7 +121,7 @@ function renderSalePurchaseParseResult(obj, type){
   const pay = obj.payment_type === 'credit' ? 'نسیه' : obj.payment_type === 'check' ? 'چک' : 'نقدی';
   let checkHtml = '';
   if(obj.payment_type === 'check' && obj.check){
-    checkHtml = `<br>🧾 چک: شماره <b>${esc(obj.check.number||'—')}</b>، بانک <b>${esc(obj.check.bank||'—')}</b>، سررسید <b>${obj.check._dueJalali || '—'}</b>`;
+    checkHtml = `<br>🧾 چک: شماره <b>${esc(obj.check.number||'—')}</b>، صیادی <b>${esc(obj.check.sayad||'—')}</b>، بانک <b>${esc(obj.check.bank||'—')}</b>، سررسید <b>${obj.check._dueJalali || '—'}</b>`;
   }
   return `<div class="ai-result">
     <b>✅ نتیجه استخراج:</b><br>
@@ -141,6 +141,7 @@ function renderCheckParseResult(c){
     <b>✅ نتیجه استخراج چک:</b><br>
     نوع: <b>${typeTxt}</b><br>
     شماره چک: <b>${esc(c.number||'—')}</b><br>
+    شماره صیادی: <b>${esc(c.sayad||'—')}</b><br>
     بانک: <b>${esc(c.bank||'—')}</b><br>
     مبلغ: <b class="num">${fmt(c.amount||0)}</b> تومان<br>
     تاریخ ثبت: <b>${c._jalali}</b><br>
@@ -186,10 +187,10 @@ async function aiParse(){
   "date_text": "عبارت تاریخ به همان شکل در متن، اگر نبود: امروز",
   "party_name": "نام مشتری/تأمین‌کننده یا null",
   "payment_type": "cash|credit|check",
-  "check": { "number": "شماره چک یا خالی", "bank": "نام بانک یا خالی", "due_date_text": "عبارت تاریخ سررسید یا خالی", "description": "توضیح چک یا خالی" } یا null,
+  "check": { "number": "شماره چک یا خالی", "bank": "نام بانک یا خالی", "sayad": "شماره صیادی یا خالی", "due_date_text": "عبارت تاریخ سررسید یا خالی", "description": "توضیح چک یا خالی" } یا null,
   "items": [{"description":"شرح کالا","quantity":عدد,"unit_price":عدد}]
 }
-قوانین: اعداد فارسی به انگلیسی. نقدی=cash، نسیه=credit، چک=check. اگر پرداخت چک است، اطلاعات چک را استخراج کن. پیش‌فرض cash.`;
+قوانین: اعداد فارسی به انگلیسی. نقدی=cash، نسیه=credit، چک=check. اگر پرداخت چک است، اطلاعات چک را استخراج کن (شماره صیادی را هم اگر ذکر شده استخراج کن). پیش‌فرض cash.`;
   } else if(type==='check'){
     prompt = `شما یک دستیار حسابداری فارسی هستید. این متن مربوط به ثبت یک چک است:
 «${text}»
@@ -198,6 +199,7 @@ async function aiParse(){
   "check": {
     "type": "receivable|payable",
     "number": "شماره چک",
+    "sayad": "شماره صیادی یا خالی",
     "bank": "نام بانک",
     "amount": عدد,
     "date_text": "تاریخ ثبت چک یا امروز",
@@ -207,7 +209,7 @@ async function aiParse(){
     "description": "توضیح"
   }
 }
-قوانین: چک دریافتی/دریافتی/گرفتم = receivable؛ چک پرداختنی/دادم = payable. اعداد فارسی به انگلیسی. اگر طرف مشتری است party_type=customer و اگر تأمین‌کننده است supplier.`;
+قوانین: چک دریافتی/گرفتم = receivable؛ چک پرداختنی/دادم = payable. اعداد فارسی به انگلیسی. اگر طرف مشتری است party_type=customer و اگر تأمین‌کننده است supplier.`;
   } else {
     prompt = `شما یک دستیار حسابداری فارسی هستید. این متن مربوط به دریافت یا پرداخت نقدی/بانکی است:
 «${text}»
@@ -310,6 +312,7 @@ async function aiExecute(parsed, type){
       checkInfo = {
         number: parsed.check.number || '',
         bank: parsed.check.bank || '',
+        sayad: parsed.check.sayad || '',
         dueDate: parsed.check._dueISO || '',
         description: parsed.check.description || ''
       };
@@ -334,11 +337,14 @@ async function aiExecute(parsed, type){
         partyId = cu.id; partyType = 'customer';
       }
     }
-    addManualCheck({
-      type: c.type, number: c.number||'', bank: c.bank||'', amount: c.amount||0,
-      dueDate: c._dueISO||'', partyType, partyId,
+    const check = addManualCheck({
+      type: c.type, number: c.number||'', bank: c.bank||'', sayad: c.sayad||'',
+      amount: c.amount||0, dueDate: c._dueISO||'', partyType, partyId,
       description: c.description||'', date: c._iso || todayISO()
     });
+    if(c.type !== 'payable' && partyType === 'customer' && partyId){
+      allocateCustomerPayment(partyId, check.amount, 'check', check.id, check.date, 'چک #'+check.number);
+    }
   } else if(type==='treasury'){
     const t = parsed;
     let partyId = null, partyType = 'other';
@@ -357,6 +363,9 @@ async function aiExecute(parsed, type){
       direction: t.direction, account: t.account, amount: t.amount||0,
       date: t._iso||todayISO(), partyType, partyId, description: t.description||''
     });
+    if(t.direction === 'in' && partyType === 'customer' && partyId){
+      allocateCustomerPayment(partyId, t.amount||0, 'treasury', null, t._iso||todayISO(), t.description||'دریافت از مشتری');
+    }
   }
   showAlert('✅ ثبت شد! سند حسابداری ایجاد شد.');
   const aiOut = document.getElementById('aiOut');
@@ -371,17 +380,21 @@ async function aiAsk(){
   const box = document.getElementById('aiAnswer');
   box.innerHTML = '<div class="ai-result"><span class="spinner"></span> در حال پاسخ...</div>';
 
+  const monthRange = getPresetRange('thisMonth');
+  const monthReport = computeReport(monthRange.fromISO, monthRange.toISO);
+
   const context = {
+    store: DB.settings.storeName || 'فروشگاه ودودیان',
     today: todayJalali(),
     cash: getAccountBalance('1010'),
     bank: getAccountBalance('1020'),
     customers: DB.customers.map(c=>({name:c.name, phone:c.phone||'', balance:customerBalance(c.id)})),
     suppliers: DB.suppliers.map(s=>({name:s.name, balance:supplierBalance(s.id)})),
     products: DB.products.map(p=>({name:p.name, price:p.price, cost:p.cost, stock:p.stock||0})),
-    checks: DB.checks.slice(-60).map(c=>{
+    checks: DB.checks.slice(-80).map(c=>{
       const diff = c.dueDate ? daysUntil(c.dueDate) : null;
       return {
-        number:c.number, bank:c.bank, amount:c.amount, type:c.type, status:c.status,
+        number:c.number, sayad:c.sayad||'', bank:c.bank, amount:c.amount, type:c.type, status:c.status,
         dueDate: c.dueDate ? gregorianToJalali(c.dueDate) : '',
         dueInDays: diff,
         party: c.partyId ? partyName(c.partyType, c.partyId) : 'سایر',
@@ -389,28 +402,56 @@ async function aiAsk(){
       };
     }),
     dueChecks: getDueChecks().map(c=>({
-      number:c.number, bank:c.bank, amount:c.amount, type:c.type,
+      number:c.number, sayad:c.sayad||'', bank:c.bank, amount:c.amount, type:c.type,
       dueDate: gregorianToJalali(c.dueDate), dueInDays:c._diff,
       party: c.partyId ? partyName(c.partyType, c.partyId) : 'سایر'
     })),
+    openCreditInvoices: getOpenCreditSales().map(o=>({
+      invoiceNo: o.sale.no||'',
+      date: gregorianToJalali(o.sale.date),
+      customer: o.sale.customerId ? partyName('customer', o.sale.customerId) : '—',
+      total: o.sale.total||0,
+      returned: o.returned,
+      paid: o.allocated,
+      remaining: o.remaining
+    })),
+    reportThisMonth: {
+      from: gregorianToJalali(monthRange.fromISO),
+      to: gregorianToJalali(monthRange.toISO),
+      salesNet: monthReport.salesNet,
+      cogs: monthReport.cogs,
+      grossProfit: monthReport.grossProfit,
+      expenses: monthReport.expenses,
+      otherIncome: monthReport.otherIncome,
+      netProfit: monthReport.netProfit,
+      salesByPay: monthReport.salesByPay,
+      purchaseTotal: monthReport.purchaseTotal,
+      topProducts: monthReport.topProducts.slice(0,5).map(p=>({name:p.name, qty:p.qty, revenue:p.revenue}))
+    },
+    returnsSummary: {
+      saleReturnsCount: (DB.saleReturns||[]).length,
+      saleReturnsTotal: (DB.saleReturns||[]).reduce((a,r)=>a+(r.totalAmount||0),0),
+      purchaseReturnsCount: (DB.purchaseReturns||[]).length,
+      purchaseReturnsTotal: (DB.purchaseReturns||[]).reduce((a,r)=>a+(r.totalAmount||0),0)
+    },
     totalSales: DB.sales.reduce((s,x)=>s+(x.total||0),0),
     totalPurchases: DB.purchases.reduce((s,x)=>s+(x.total||0),0),
     salesCount: DB.sales.length,
     purchasesCount: DB.purchases.length,
     trialBalance: trialBalance().rows.filter(r=>r.dr||r.cr).map(r=>({code:r.code,name:r.name,debit:r.dr,credit:r.cr})),
     recentSales: DB.sales.slice(-10).reverse().map(s=>({
-      date:gregorianToJalali(s.date),
+      no: s.no||'', date:gregorianToJalali(s.date),
       customer: s.customerId ? partyName('customer', s.customerId) : 'نقدی',
       payment:s.payment, total:s.total
     })),
     recentPurchases: DB.purchases.slice(-10).reverse().map(p=>({
-      date:gregorianToJalali(p.date),
+      no: p.no||'', date:gregorianToJalali(p.date),
       supplier: p.supplierId ? partyName('supplier', p.supplierId) : 'نقدی',
       payment:p.payment, total:p.total
     }))
   };
 
-  const prompt = `شما دستیار حسابداری فروشگاه هستید. با توجه به داده‌های JSON زیر به سؤال کاربر پاسخ کوتاه، دقیق و فارسی بده. مبالغ به تومان است و تاریخ‌ها شمسی هستند. اگر داده‌ای در دسترس نبود صادقانه بگو.
+  const prompt = `شما دستیار حسابداری فروشگاه هستید و به همهٔ بخش‌های برنامه دسترسی دارید (فروش، خرید، برگشت‌ها، مشتریان، تأمین‌کنندگان، کالاها، چک‌ها، صندوق، بانک، فاکتورهای نسیه باز، گزارش سود و زیان، تراز و اسناد). با توجه به داده‌های JSON زیر به سؤال کاربر پاسخ کوتاه، دقیق و فارسی بده. مبالغ به تومان است و تاریخ‌ها شمسی هستند. اگر داده‌ای در دسترس نبود صادقانه بگو.
 
 سؤال: ${q}
 داده‌ها: ${JSON.stringify(context)}`;

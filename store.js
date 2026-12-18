@@ -1,21 +1,19 @@
 // ================== دیتابیس محلی ==================
 const DB_KEY = 'shop_accounting_v4';
+const DEFAULT_SETTINGS = {
+  vatRate: 10, groqKey: '', model: '', modelsCache: [], notifyBrowser: false,
+  storeName: 'فروشگاه ودودیان', storePhone: '', storeAddress: '',
+  showWatermark: true, showStampSignature: true
+};
 let DB = JSON.parse(
   localStorage.getItem(DB_KEY) ||
   localStorage.getItem('shop_accounting_v3') ||
   'null'
-) || {
-  products: [], customers: [], suppliers: [],
-  sales: [], purchases: [], checks: [], journal: [],
-  settings: { vatRate: 10, groqKey: '', model: '', modelsCache: [], notifyBrowser: false }
-};
-['products','customers','suppliers','sales','purchases','checks','journal'].forEach(k=>{
+) || {};
+['products','customers','suppliers','sales','purchases','checks','journal','saleReturns','purchaseReturns','allocations'].forEach(k=>{
   if(!Array.isArray(DB[k])) DB[k] = [];
 });
-DB.settings = Object.assign(
-  { vatRate: 10, groqKey: '', model: '', modelsCache: [], notifyBrowser: false },
-  DB.settings || {}
-);
+DB.settings = Object.assign({}, DEFAULT_SETTINGS, DB.settings || {});
 if(!Array.isArray(DB.settings.modelsCache)) DB.settings.modelsCache = [];
 function save(){ localStorage.setItem(DB_KEY, JSON.stringify(DB)); }
 
@@ -58,6 +56,9 @@ function closeModal(){
   r.innerHTML = '';
   window._promptCb = null;
   window._confirmCb = null;
+  window._alertCb = null;
+  window._invoiceCtx = null;
+  window._statementCtx = null;
 }
 function showPrompt(title, initial, cb){
   const r = document.getElementById('modalRoot');
@@ -109,18 +110,24 @@ function submitConfirm(){
   closeModal();
   if(cb) cb();
 }
-function showAlert(msg){
+function showAlert(msg, cb){
+  window._alertCb = cb || null;
   const r = document.getElementById('modalRoot');
   r.innerHTML = `
     <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
       <div class="modal-box">
         <p style="line-height:1.9;white-space:pre-line">${esc(msg)}</p>
         <div class="modal-actions">
-          <button class="success" onclick="closeModal()">باشه</button>
+          <button class="success" onclick="submitAlert()">باشه</button>
         </div>
       </div>
     </div>`;
   r.style.display = 'block';
+}
+function submitAlert(){
+  const cb = window._alertCb;
+  closeModal();
+  if(cb) cb();
 }
 
 // ================== نام طرف حساب ==================
@@ -168,11 +175,25 @@ function addJournalEntry(lines, desc, source){
   return eid;
 }
 
+// ================== شماره فاکتور ==================
+function nextSaleNo(){
+  const max = DB.sales.reduce((m,s)=>Math.max(m, Number(s.no)||1000), 1000);
+  return max + 1;
+}
+function nextPurchaseNo(){
+  const max = DB.purchases.reduce((m,p)=>Math.max(m, Number(p.no)||2000), 2000);
+  return max + 1;
+}
+
 // ================== ثبت فروش ==================
 function recordSale(sale){
   const vatRate = DB.settings.vatRate / 100;
+  const saleItems = (sale.items||[]).map(it=>{
+    const prod = DB.products.find(p=>p.id===it.productId);
+    return {...it, cost: it.cost != null ? it.cost : (prod ? (prod.cost||0) : 0)};
+  });
   let gross = 0;
-  sale.items.forEach(it=>{ gross += it.qty * it.price; });
+  saleItems.forEach(it=>{ gross += it.qty * it.price; });
   const discount = sale.discount || 0;
   const netSales = Math.max(gross - discount, 0);
   const vatTotal = netSales * vatRate;
@@ -194,10 +215,10 @@ function recordSale(sale){
     {accountCode:'2030', debit:0, credit:vatTotal, date:sale.date}
   ];
 
-  sale.items.forEach(it=>{
+  saleItems.forEach(it=>{
     const prod = DB.products.find(p=>p.id===it.productId);
     if(prod){
-      const cogs = (prod.cost||0) * it.qty;
+      const cogs = (it.cost||0) * it.qty;
       if(cogs > 0){
         lines.push({accountCode:'5010', debit:cogs, credit:0, date:sale.date});
         lines.push({accountCode:'1050', debit:0, credit:cogs, date:sale.date});
@@ -207,14 +228,16 @@ function recordSale(sale){
   });
 
   const saleId = uid();
-  addJournalEntry(lines, 'فروش', 'sale');
+  const saleNo = sale.no || nextSaleNo();
+  addJournalEntry(lines, 'فروش #'+saleNo, 'sale');
 
   if(sale.payment==='check' && total > 0){
     const ci = sale.checkInfo || {};
     DB.checks.push({
       id: uid(),
-      number: ci.number || ('چک فروش-'+saleId.slice(-4)),
+      number: ci.number || ('چک فروش-'+saleNo),
       bank: ci.bank || '',
+      sayad: ci.sayad || '',
       dueDate: ci.dueDate || '',
       amount: total, type: 'receivable',
       partyType: sale.customerId ? 'customer' : null,
@@ -224,7 +247,10 @@ function recordSale(sale){
     });
   }
 
-  DB.sales.push({...sale, id: saleId, subtotal: netSales, gross, discount, vat: vatTotal, total});
+  DB.sales.push({
+    ...sale, items: saleItems, id: saleId, no: saleNo,
+    subtotal: netSales, gross, discount, vat: vatTotal, total, vatRate
+  });
   save();
 }
 
@@ -263,14 +289,16 @@ function recordPurchase(pur){
   });
 
   const purId = uid();
-  addJournalEntry(lines, 'خرید', 'purchase');
+  const purNo = pur.no || nextPurchaseNo();
+  addJournalEntry(lines, 'خرید #'+purNo, 'purchase');
 
   if(pur.payment==='check' && total > 0){
     const ci = pur.checkInfo || {};
     DB.checks.push({
       id: uid(),
-      number: ci.number || ('چک خرید-'+purId.slice(-4)),
+      number: ci.number || ('چک خرید-'+purNo),
       bank: ci.bank || '',
+      sayad: ci.sayad || '',
       dueDate: ci.dueDate || '',
       amount: total, type: 'payable',
       partyType: pur.supplierId ? 'supplier' : null,
@@ -280,7 +308,9 @@ function recordPurchase(pur){
     });
   }
 
-  DB.purchases.push({...pur, id: purId, subtotal, vat: vatTotal, total});
+  DB.purchases.push({
+    ...pur, id: purId, no: purNo, subtotal, vat: vatTotal, total, vatRate
+  });
   save();
 }
 
@@ -290,6 +320,7 @@ function addManualCheck(data){
     id: uid(),
     number: data.number || '',
     bank: data.bank || '',
+    sayad: data.sayad || '',
     dueDate: data.dueDate || '',
     amount: data.amount || 0,
     type: data.type === 'payable' ? 'payable' : 'receivable',
@@ -346,6 +377,8 @@ function bounceCheck(cid){
   const c = DB.checks.find(x=>x.id===cid);
   if(!c || c.status!=='pending') return;
   c.status = 'bounced';
+  // اگر این چک به فاکتورهای نسیه تخصیص داده شده بود، تخصیص را برگردان
+  DB.allocations = (DB.allocations||[]).filter(a => !(a.sourceType==='check' && a.sourceId===c.id));
   const lines = [];
   if(c.type === 'receivable'){
     lines.push({accountCode:'1041', debit:0, credit:c.amount, date:todayISO()});
@@ -394,7 +427,6 @@ function postTreasury(tx){
   addJournalEntry(lines, tx.description || (tx.direction==='in' ? 'دریافت' : 'پرداخت'), 'treasury');
   save();
 }
-
 function postTransfer(tx){
   const date = tx.date || todayISO();
   const amount = tx.amount || 0;
@@ -407,6 +439,187 @@ function postTransfer(tx){
   ];
   addJournalEntry(lines, tx.description || 'انتقال بین صندوق و بانک', 'transfer');
   save();
+}
+
+// ================== تسویه فاکتورهای نسیه ==================
+function getSaleReturnedTotal(saleId){
+  return (DB.saleReturns||[]).filter(r=>r.saleId===saleId).reduce((a,r)=>a+(r.totalAmount||0),0);
+}
+function getSaleAllocatedTotal(saleId){
+  return (DB.allocations||[]).filter(a=>a.saleId===saleId).reduce((a,x)=>a+(x.amount||0),0);
+}
+function saleRemaining(sale){
+  const ret = getSaleReturnedTotal(sale.id);
+  const alloc = getSaleAllocatedTotal(sale.id);
+  return Math.max((sale.total||0) - ret - alloc, 0);
+}
+function getOpenCreditSales(customerId){
+  return DB.sales
+    .filter(s=>s.payment==='credit' && (!customerId || s.customerId===customerId))
+    .map(s=>({
+      sale: s,
+      remaining: saleRemaining(s),
+      returned: getSaleReturnedTotal(s.id),
+      allocated: getSaleAllocatedTotal(s.id)
+    }))
+    .filter(x=>x.remaining > 0.01)
+    .sort((a,b)=> (a.sale.date||'').localeCompare(b.sale.date||''));
+}
+function allocateCustomerPayment(customerId, amount, sourceType, sourceId, date, description){
+  let left = amount;
+  const open = getOpenCreditSales(customerId);
+  const created = [];
+  for(const o of open){
+    if(left <= 0.01) break;
+    const pay = Math.min(left, o.remaining);
+    if(pay > 0.01){
+      const alloc = {
+        id: uid(), saleId: o.sale.id, amount: pay, date: date||todayISO(),
+        sourceType: sourceType||'manual', sourceId: sourceId||null,
+        description: description||''
+      };
+      DB.allocations.push(alloc);
+      created.push(alloc);
+      left -= pay;
+    }
+  }
+  save();
+  return created;
+}
+function settleSaleInvoice(saleId, amount, account, date, description){
+  const sale = DB.sales.find(s=>s.id===saleId);
+  if(!sale) throw new Error('فاکتور پیدا نشد');
+  const remaining = saleRemaining(sale);
+  if(remaining <= 0.01) throw new Error('این فاکتور قبلاً تسویه شده');
+  if(amount <= 0) throw new Error('مبلغ نامعتبر');
+  if(amount > remaining + 0.01) amount = remaining;
+  const accCode = account === 'bank' ? '1020' : '1010';
+  const lines = [
+    {accountCode: accCode, debit: amount, credit: 0, date: date||todayISO()},
+    {accountCode:'1031', debit:0, credit:amount, date:date||todayISO(), subsidiaryType:'customer', subsidiaryId:sale.customerId}
+  ];
+  addJournalEntry(lines, description || ('تسویه فاکتور ' + (sale.no||'')), 'settle_invoice');
+  const alloc = {
+    id: uid(), saleId, amount, date: date||todayISO(),
+    sourceType:'settle', sourceId:null, description: description||''
+  };
+  DB.allocations.push(alloc);
+  save();
+  return alloc;
+}
+
+// ================== برگشت از فروش ==================
+function processSaleReturn(saleId, qtyByIndex, refundType, reason, dateISO){
+  const sale = DB.sales.find(s=>s.id===saleId);
+  if(!sale) throw new Error('فاکتور پیدا نشد');
+  const grossTotal = (sale.items||[]).reduce((a,it)=>a+(it.qty||0)*(it.price||0),0);
+  const vatRate = sale.vatRate != null ? sale.vatRate : (sale.subtotal>0 ? sale.vat/sale.subtotal : DB.settings.vatRate/100);
+  let returnGross=0, cogsReturn=0;
+  const items=[];
+  (sale.items||[]).forEach((it, idx)=>{
+    const q = qtyByIndex[idx] || 0;
+    if(q<=0) return;
+    if(q > (it.qty||0) + 0.0001) throw new Error('تعداد برگشتی بیشتر از تعداد فاکتور است: ' + (it.description||''));
+    const gross = q * (it.price||0);
+    const costUnit = it.cost != null ? it.cost : (DB.products.find(p=>p.id===it.productId)?.cost||0);
+    const costAmt = q * costUnit;
+    returnGross += gross;
+    cogsReturn += costAmt;
+    items.push({
+      productId: it.productId||null, description: it.description||'',
+      qty:q, price:it.price||0, gross, costUnit, costAmount:costAmt
+    });
+  });
+  if(!items.length) throw new Error('هیچ کالایی برای برگشت انتخاب نشده');
+
+  const discountShare = grossTotal>0 ? (sale.discount||0) * (returnGross/grossTotal) : 0;
+  const netAmount = returnGross - discountShare;
+  const vatAmount = netAmount * vatRate;
+  const totalAmount = netAmount + vatAmount;
+  const refund = (refundType === 'credit' && sale.customerId) ? 'credit' : 'cash';
+
+  const lines = [
+    {accountCode:'4010', debit:netAmount, credit:0, date:dateISO},
+    {accountCode:'2030', debit:vatAmount, credit:0, date:dateISO}
+  ];
+  if(refund === 'credit'){
+    lines.push({accountCode:'1031', debit:0, credit:totalAmount, date:dateISO, subsidiaryType:'customer', subsidiaryId:sale.customerId});
+  } else {
+    lines.push({accountCode:'1010', debit:0, credit:totalAmount, date:dateISO});
+  }
+  if(cogsReturn>0){
+    lines.push({accountCode:'1050', debit:cogsReturn, credit:0, date:dateISO});
+    lines.push({accountCode:'5010', debit:0, credit:cogsReturn, date:dateISO});
+  }
+
+  const ret = {
+    id: uid(), saleId, saleNo: sale.no||'', date: dateISO, items,
+    gross: returnGross, discountShare, netAmount, vatAmount, totalAmount,
+    cogsAmount: cogsReturn, refundType: refund, reason: reason||'',
+    customerId: sale.customerId||null
+  };
+  DB.saleReturns.push(ret);
+  addJournalEntry(lines, 'برگشت از فروش '+(sale.no?('# '+sale.no):''), 'sale_return');
+  items.forEach(it=>{
+    const prod = DB.products.find(p=>p.id===it.productId);
+    if(prod) prod.stock = (prod.stock||0) + it.qty;
+  });
+  save();
+  return ret;
+}
+
+// ================== برگشت از خرید ==================
+function processPurchaseReturn(purchaseId, qtyByIndex, refundType, reason, dateISO){
+  const pur = DB.purchases.find(p=>p.id===purchaseId);
+  if(!pur) throw new Error('خرید پیدا نشد');
+  const vatRate = pur.vatRate != null ? pur.vatRate : (pur.subtotal>0 ? pur.vat/pur.subtotal : DB.settings.vatRate/100);
+  let retSubtotal=0;
+  const items=[];
+  (pur.items||[]).forEach((it, idx)=>{
+    const q = qtyByIndex[idx] || 0;
+    if(q<=0) return;
+    if(q > (it.qty||0) + 0.0001) throw new Error('تعداد برگشتی بیشتر از تعداد خرید است: ' + (it.description||''));
+    const subtotal = q*(it.price||0);
+    retSubtotal += subtotal;
+    items.push({productId:it.productId||null, description:it.description||'', qty:q, price:it.price||0, subtotal});
+  });
+  if(!items.length) throw new Error('هیچ کالایی برای برگشت انتخاب نشده');
+
+  const retVat = retSubtotal * vatRate;
+  const totalAmount = retSubtotal + retVat;
+  const refund = (refundType === 'credit' && pur.supplierId) ? 'credit' : 'cash';
+
+  const lines = [
+    {accountCode:'1050', debit:0, credit:retSubtotal, date:dateISO},
+    {accountCode:'1060', debit:0, credit:retVat, date:dateISO}
+  ];
+  if(refund === 'credit'){
+    lines.push({accountCode:'2011', debit:totalAmount, credit:0, date:dateISO, subsidiaryType:'supplier', subsidiaryId:pur.supplierId});
+  } else {
+    lines.push({accountCode:'1010', debit:totalAmount, credit:0, date:dateISO});
+  }
+
+  const ret = {
+    id:uid(), purchaseId, purchaseNo: pur.no||'', date:dateISO, items,
+    subtotal:retSubtotal, vat:retVat, totalAmount, refundType:refund,
+    reason:reason||'', supplierId: pur.supplierId||null
+  };
+  DB.purchaseReturns.push(ret);
+  addJournalEntry(lines, 'برگشت از خرید '+(pur.no?('# '+pur.no):''), 'purchase_return');
+  items.forEach(it=>{
+    const prod = DB.products.find(p=>p.id===it.productId);
+    if(prod){
+      const oldQty = prod.stock||0, oldCost = prod.cost||0;
+      const newQty = oldQty - it.qty;
+      if(newQty > 0){
+        const newCost = (oldQty*oldCost - it.qty*it.price)/newQty;
+        prod.cost = newCost > 0 ? newCost : oldCost;
+      }
+      prod.stock = newQty;
+    }
+  });
+  save();
+  return ret;
 }
 
 // ================== تراز آزمایشی ==================
@@ -436,4 +649,74 @@ function getDueChecks(){
   });
   res.sort((a,b)=> a._diff - b._diff);
   return res;
+}
+
+// ================== محاسبه گزارش ==================
+function computeReport(fromISO, toISO){
+  const inRange = d => (!fromISO || d >= fromISO) && (!toISO || d <= toISO);
+  let salesNet=0, cogs=0, otherIncome=0, expenses=0;
+  DB.journal.forEach(l=>{
+    if(!inRange(l.date)) return;
+    const d = l.debit||0, c = l.credit||0;
+    if(l.accountCode==='4010') salesNet += (c - d);
+    if(l.accountCode==='5010') cogs += (d - c);
+    if(l.accountCode==='4900') otherIncome += (c - d);
+    if(l.accountCode==='5900') expenses += (d - c);
+  });
+  const grossProfit = salesNet - cogs;
+  const netProfit = grossProfit + otherIncome - expenses;
+
+  const salesIn = DB.sales.filter(s=>inRange(s.date));
+  const purchasesIn = DB.purchases.filter(p=>inRange(p.date));
+  const saleReturnsIn = (DB.saleReturns||[]).filter(r=>inRange(r.date));
+  const purchaseReturnsIn = (DB.purchaseReturns||[]).filter(r=>inRange(r.date));
+
+  const salesByPay = {cash:0, credit:0, check:0};
+  salesIn.forEach(s=>{ salesByPay[s.payment] = (salesByPay[s.payment]||0) + (s.total||0); });
+  saleReturnsIn.forEach(r=>{
+    const s = DB.sales.find(x=>x.id===r.saleId);
+    if(s && salesByPay[s.payment] !== undefined) salesByPay[s.payment] -= r.totalAmount;
+  });
+
+  const purchaseTotal = purchasesIn.reduce((a,p)=>a+(p.total||0),0)
+    - purchaseReturnsIn.reduce((a,r)=>a+(r.totalAmount||0),0);
+
+  const prodMap = new Map();
+  salesIn.forEach(s=>{
+    (s.items||[]).forEach(it=>{
+      const key = it.productId || it.description || '—';
+      if(!prodMap.has(key)) prodMap.set(key, {
+        name: it.description || (DB.products.find(p=>p.id===it.productId)?.name) || '—',
+        qty:0, revenue:0, cost:0
+      });
+      const m = prodMap.get(key);
+      m.qty += it.qty||0;
+      m.revenue += (it.qty||0)*(it.price||0);
+      const c = it.cost != null ? it.cost : (DB.products.find(p=>p.id===it.productId)?.cost||0);
+      m.cost += (it.qty||0)*c;
+    });
+  });
+  saleReturnsIn.forEach(r=>{
+    (r.items||[]).forEach(it=>{
+      const key = it.productId || it.description || '—';
+      const m = prodMap.get(key);
+      if(m){
+        m.qty -= it.qty||0;
+        m.revenue -= it.gross || (it.qty||0)*(it.price||0);
+        m.cost -= it.costAmount || 0;
+      }
+    });
+  });
+  const topProducts = [...prodMap.values()]
+    .filter(m=>m.qty > 0.0001 || m.revenue > 0)
+    .sort((a,b)=> b.revenue - a.revenue)
+    .slice(0,10);
+
+  const openInvoices = getOpenCreditSales();
+  return {
+    fromISO, toISO,
+    salesNet, cogs, grossProfit, otherIncome, expenses, netProfit,
+    salesIn, purchasesIn, saleReturnsIn, purchaseReturnsIn,
+    salesByPay, purchaseTotal, topProducts, openInvoices
+  };
 }

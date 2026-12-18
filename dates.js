@@ -83,12 +83,39 @@ function parseJalaliInputToISO(val){
   return '';
 }
 
-// ================== تبدیل اعداد فارسی به انگلیسی ==================
+function addDaysISO(iso, days){
+  const [y,m,d] = iso.split('-').map(Number);
+  const dt = new Date(y, m-1, d);
+  dt.setDate(dt.getDate()+days);
+  return dateToISO(dt);
+}
+function jalaliMonthLength(jy,jm){
+  if(jm < 12) return j2d(jy,jm+1,1) - j2d(jy,jm,1);
+  return j2d(jy+1,1,1) - j2d(jy,12,1);
+}
+function getPresetRange(preset){
+  const today = todayISO();
+  if(preset==='today') return {fromISO: today, toISO: today, preset};
+  if(preset==='7days') return {fromISO: addDaysISO(today,-6), toISO: today, preset};
+  if(preset==='all') return {fromISO:'1900-01-01', toISO: today, preset};
+  const j = todayJalali().split('/').map(Number);
+  const jy = j[0], jm = j[1];
+  if(preset==='thisMonth'){
+    return {fromISO: jalaliToISO(jy,jm,1), toISO: today, preset};
+  }
+  if(preset==='lastMonth'){
+    let py = jy, pm = jm-1;
+    if(pm===0){ py=jy-1; pm=12; }
+    const len = jalaliMonthLength(py,pm);
+    return {fromISO: jalaliToISO(py,pm,1), toISO: jalaliToISO(py,pm,len), preset};
+  }
+  return {fromISO: jalaliToISO(jy,jm,1), toISO: today, preset:'thisMonth'};
+}
+
 function toEnDigits(s){
   return String(s).replace(/[۰-۹]/g, d => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
 }
 
-// ================== فاصله تا یک تاریخ ==================
 function daysUntil(iso){
   if(!iso) return null;
   const [y,m,d] = iso.split('-').map(Number);
@@ -98,7 +125,6 @@ function daysUntil(iso){
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   return Math.round((target - today) / 86400000);
 }
-
 function relativeDueLabel(dueDate){
   const d = daysUntil(dueDate);
   if(d === null) return '';
@@ -109,7 +135,6 @@ function relativeDueLabel(dueDate){
   return d + ' روز دیگر';
 }
 
-// ================== تشخیص تاریخ از متن ==================
 function resolvePersianDate(text){
   const t = toEnDigits(String(text||'').trim());
   const today = new Date();

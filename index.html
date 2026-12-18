@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<title>حسابداری فروشگاه</title>
+<title>حسابداری فروشگاه ودودیان</title>
 <meta name="theme-color" content="#2563eb">
 <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
@@ -12,11 +12,16 @@
 
 <div class="navbar">
   <div class="nav-left">
-    <span class="brand">📊 حسابداری فروشگاه</span>
+    <span class="brand" id="brandText">📊 حسابداری فروشگاه ودودیان</span>
     <span id="headerDate" class="nav-date"></span>
   </div>
-  <button id="themeBtn" class="theme-btn" onclick="toggleTheme()" title="تغییر حالت روشن/تاریک">🌙</button>
+  <div class="nav-actions">
+    <button class="theme-btn" onclick="openGlobalSearch()" title="جستجوی سراسری">🔍</button>
+    <button id="themeBtn" class="theme-btn" onclick="toggleTheme()" title="تغییر حالت روشن/تاریک">🌙</button>
+  </div>
 </div>
+
+<div id="bgWatermark" class="bg-watermark"></div>
 
 <div class="container" id="app"></div>
 <div id="modalRoot"></div>
