@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>حسابداری فروشگاه</title>
+<meta name="theme-color" content="#0d6efd">
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="navbar">
+  <span>📊 حسابداری فروشگاه</span>
+  <span id="headerDate" style="font-size:.85rem;font-weight:400"></span>
+</div>
+<div class="container" id="app"></div>
+<div id="modalRoot"></div>
+
+<nav class="nav">
+  <a href="#" onclick="go('dash');return false" id="nav-dash">📊 داشبورد</a>
+  <a href="#" onclick="go('sale');return false" id="nav-sale">🧾 فروش</a>
+  <a href="#" onclick="go('buy');return false" id="nav-buy">📦 خرید</a>
+  <a href="#" onclick="go('ai');return false" id="nav-ai">🤖 AI</a>
+  <a href="#" onclick="go('more');return false" id="nav-more">☰ بیشتر</a>
+</nav>
+
+<script src="dates.js"></script>
+<script src="store.js"></script>
+<script src="ai.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>
