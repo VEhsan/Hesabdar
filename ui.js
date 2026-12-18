@@ -51,14 +51,22 @@ function render(){
   else app.innerHTML = '<div class="card">صفحه یافت نشد</div>';
 
   if(page==='sale'){
-    const box = document.getElementById('sItems');
-    if(box && !box.querySelector('.sale-row')) addSaleRow();
-    toggleCheckFields('s');
+    if(window._editingSale){
+      fillSaleFormForEdit();
+    } else {
+      const box = document.getElementById('sItems');
+      if(box && !box.querySelector('.sale-row')) addSaleRow();
+      toggleCheckFields('s');
+    }
   }
   if(page==='buy'){
-    const box = document.getElementById('bItems');
-    if(box && !box.querySelector('.buy-row')) addBuyRow();
-    toggleCheckFields('b');
+    if(window._editingPurchase){
+      fillBuyFormForEdit();
+    } else {
+      const box = document.getElementById('bItems');
+      if(box && !box.querySelector('.buy-row')) addBuyRow();
+      toggleCheckFields('b');
+    }
   }
   if(page==='treasury'){
     onTreasuryModeChange();
@@ -216,10 +224,88 @@ function updateRowUnitLabels(row){
   if(price) price.placeholder = unit === 'کیلوگرم' ? 'فی هر کیلو' : 'فی هر عدد';
 }
 
+function startEditSale(id){
+  const sale = DB.sales.find(s=>s.id===id);
+  if(!sale){ showAlert('فاکتور پیدا نشد'); return; }
+  const hasRet = (DB.saleReturns||[]).some(r=>r.saleId===id);
+  if(hasRet){
+    showAlert('برای این فاکتور برگشت از فروش ثبت شده است؛ امکان ویرایش مستقیم وجود ندارد.');
+    return;
+  }
+  window._editingSale = sale;
+  closeModal();
+  go('sale');
+  render();
+}
+function cancelEditSale(){
+  window._editingSale = null;
+  render();
+}
+function fillSaleFormForEdit(){
+  const sale = window._editingSale;
+  if(!sale) return;
+  const b = document.getElementById('sEditBanner');
+  if(b){
+    b.classList.remove('hidden');
+    const span = document.getElementById('sEditBannerText');
+    if(span) span.textContent = 'در حال ویرایش فاکتور فروش شماره ' + (sale.no||'') + ' — پس از ذخیره، نسخه قبلی باطل و نسخه اصلاح‌شده ثبت می‌شود.';
+  }
+  const btn = document.getElementById('sSaveBtn');
+  if(btn) btn.textContent = '💾 ذخیره اصلاحات';
+
+  const dateEl = document.getElementById('sDate');
+  if(dateEl) dateEl.value = gregorianToJalali(sale.date);
+  const custEl = document.getElementById('sCust');
+  if(custEl) custEl.value = sale.customerId || '';
+  const payEl = document.getElementById('sPay');
+  if(payEl) payEl.value = sale.payment || 'cash';
+  const cashEl = document.getElementById('sCashAcc');
+  if(cashEl) cashEl.value = sale.cashAccount === 'bank' ? 'bank' : 'cash';
+  const discEl = document.getElementById('sDisc');
+  if(discEl) discEl.value = sale.discount || 0;
+  const vatEl = document.getElementById('sApplyVat');
+  if(vatEl) vatEl.checked = sale.applyVat !== false;
+  toggleCheckFields('s');
+
+  const ci = sale.checkInfo || {};
+  const chkNum = document.getElementById('sChkNum');
+  const chkSayad = document.getElementById('sChkSayad');
+  const chkBank = document.getElementById('sChkBank');
+  const chkDue = document.getElementById('sChkDue');
+  if(chkNum) chkNum.value = ci.number || '';
+  if(chkSayad) chkSayad.value = ci.sayad || '';
+  if(chkBank) chkBank.value = ci.bank || '';
+  if(chkDue) chkDue.value = ci.dueDate ? gregorianToJalali(ci.dueDate) : '';
+
+  const box = document.getElementById('sItems');
+  if(box){
+    box.innerHTML = '';
+    (sale.items||[]).forEach(it=>{
+      addSaleRow({
+        productId: it.productId || '',
+        description: it.description || '',
+        unit: it.unit || 'عدد',
+        qty: it.qty || 1,
+        price: it.price || 0
+      });
+    });
+    if(!(sale.items||[]).length) addSaleRow();
+  }
+  calcSaleTotal();
+}
+
 function pageSale(){
+  const isEdit = !!window._editingSale;
   return `
+  ${isEdit ? `
+  <div class="card" id="sEditBanner" style="background:var(--warning-bg);border-color:var(--warning)">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <span id="sEditBannerText" style="color:var(--warning-text);font-size:.85rem">در حال ویرایش فاکتور فروش</span>
+      <button class="sm ghost" onclick="cancelEditSale()">انصراف از ویرایش</button>
+    </div>
+  </div>` : ''}
   <div class="card">
-    <h3>🧾 ثبت فروش جدید</h3>
+    <h3>${isEdit ? '✏️ ویرایش فاکتور فروش' : '🧾 ثبت فروش جدید'}</h3>
     <div class="form-grid">
       <div class="fg-item">
         <label>تاریخ (شمسی)</label>
@@ -277,7 +363,7 @@ function pageSale(){
     </div>
 
     <div style="margin-top:12px"><b>جمع کل: <span id="sTotal">0</span> تومان</b></div>
-    <button class="success" style="margin-top:10px;width:100%" onclick="saveSaleForm()">💾 ثبت فروش</button>
+    <button id="sSaveBtn" class="success" style="margin-top:10px;width:100%" onclick="saveSaleForm()">${isEdit?'💾 ذخیره اصلاحات':'💾 ثبت فروش'}</button>
   </div>
 
   <div class="card"><h3>فروش‌های اخیر</h3>
@@ -298,15 +384,16 @@ function pageSale(){
           ${vatBadge}
           ${creditBadge}
         </div>
-        <div style="display:flex;gap:6px">
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="sm ghost" onclick="openInvoiceModal('sale','${s.id}')">🧾 فاکتور</button>
+          <button class="sm ghost" onclick="startEditSale('${s.id}')">✏️ ویرایش</button>
           <button class="sm danger" onclick="delSale('${s.id}')">حذف</button>
         </div>
       </div>`;
     }).join('') || '<p class="muted">هنوز فروشی ثبت نشده</p>'}
   </div>`;
 }
-function addSaleRow(){
+function addSaleRow(prefill){
   const div = document.createElement('div');
   div.className = 'item-row sale-row';
   div.innerHTML = `
@@ -329,6 +416,14 @@ function addSaleRow(){
       <input class="s-price price-inp" type="number" value="0" placeholder="فی واحد" oninput="calcSaleTotal()">
     </div>`;
   document.getElementById('sItems').appendChild(div);
+
+  if(prefill){
+    div.querySelector('.prod-sel').value = prefill.productId || '';
+    div.querySelector('.desc-inp').value = prefill.description || '';
+    div.querySelector('.unit-sel').value = prefill.unit || 'عدد';
+    div.querySelector('.qty-inp').value = prefill.qty != null ? prefill.qty : 1;
+    div.querySelector('.price-inp').value = prefill.price != null ? prefill.price : 0;
+  }
   updateRowUnitLabels(div);
 }
 function onSaleProd(sel){
@@ -390,29 +485,130 @@ function saveSaleForm(){
       description: ''
     };
   }
-  recordSale({
-    date: iso, customerId, payment,
-    cashAccount: payment === 'cash' ? cashAccount : null,
-    applyVat,
-    discount: num(document.getElementById('sDisc').value),
-    items, checkInfo
-  });
-  showAlert('✅ فروش ثبت شد و سند حسابداری ایجاد شد');
+
+  const editSale = window._editingSale;
+  if(editSale){
+    try {
+      deleteSaleRecord(editSale.id, {silent:true});
+    } catch(e){
+      showAlert('❌ ' + e.message);
+      return;
+    }
+    recordSale({
+      id: editSale.id, no: editSale.no,
+      date: iso, customerId, payment,
+      cashAccount: payment === 'cash' ? cashAccount : null,
+      applyVat,
+      discount: num(document.getElementById('sDisc').value),
+      items, checkInfo
+    });
+    window._editingSale = null;
+    showAlert('✅ فاکتور فروش اصلاح شد');
+  } else {
+    recordSale({
+      date: iso, customerId, payment,
+      cashAccount: payment === 'cash' ? cashAccount : null,
+      applyVat,
+      discount: num(document.getElementById('sDisc').value),
+      items, checkInfo
+    });
+    showAlert('✅ فروش ثبت شد و سند حسابداری ایجاد شد');
+  }
   render();
 }
 function delSale(id){
-  showConfirm('این فاکتور حذف شود؟ (سند حسابداری آن باقی می‌ماند)', ()=>{
-    DB.sales = DB.sales.filter(s=>s.id!==id);
-    DB.allocations = (DB.allocations||[]).filter(a=>a.saleId!==id);
-    save(); render();
+  showConfirm('این فاکتور حذف شود؟ سند حسابداری و اثر انبار آن برگشت داده می‌شود.', ()=>{
+    try {
+      deleteSaleRecord(id);
+      if(window._editingSale && window._editingSale.id === id) window._editingSale = null;
+      render();
+    } catch(e){
+      showAlert('❌ ' + e.message);
+    }
   });
 }
 
 // ================== خرید ==================
+function startEditPurchase(id){
+  const pur = DB.purchases.find(p=>p.id===id);
+  if(!pur){ showAlert('خرید پیدا نشد'); return; }
+  const hasRet = (DB.purchaseReturns||[]).some(r=>r.purchaseId===id);
+  if(hasRet){
+    showAlert('برای این خرید برگشت از خرید ثبت شده است؛ امکان ویرایش مستقیم وجود ندارد.');
+    return;
+  }
+  window._editingPurchase = pur;
+  closeModal();
+  go('buy');
+  render();
+}
+function cancelEditPurchase(){
+  window._editingPurchase = null;
+  render();
+}
+function fillBuyFormForEdit(){
+  const pur = window._editingPurchase;
+  if(!pur) return;
+  const b = document.getElementById('bEditBanner');
+  if(b){
+    b.classList.remove('hidden');
+    const span = document.getElementById('bEditBannerText');
+    if(span) span.textContent = 'در حال ویرایش خرید شماره ' + (pur.no||'') + ' — پس از ذخیره، نسخه قبلی باطل و نسخه اصلاح‌شده ثبت می‌شود.';
+  }
+  const btn = document.getElementById('bSaveBtn');
+  if(btn) btn.textContent = '💾 ذخیره اصلاحات';
+
+  const dateEl = document.getElementById('bDate');
+  if(dateEl) dateEl.value = gregorianToJalali(pur.date);
+  const supEl = document.getElementById('bSup');
+  if(supEl) supEl.value = pur.supplierId || '';
+  const payEl = document.getElementById('bPay');
+  if(payEl) payEl.value = pur.payment || 'cash';
+  const cashEl = document.getElementById('bCashAcc');
+  if(cashEl) cashEl.value = pur.cashAccount === 'bank' ? 'bank' : 'cash';
+  const vatEl = document.getElementById('bApplyVat');
+  if(vatEl) vatEl.checked = pur.applyVat !== false;
+  toggleCheckFields('b');
+
+  const ci = pur.checkInfo || {};
+  const chkNum = document.getElementById('bChkNum');
+  const chkSayad = document.getElementById('bChkSayad');
+  const chkBank = document.getElementById('bChkBank');
+  const chkDue = document.getElementById('bChkDue');
+  if(chkNum) chkNum.value = ci.number || '';
+  if(chkSayad) chkSayad.value = ci.sayad || '';
+  if(chkBank) chkBank.value = ci.bank || '';
+  if(chkDue) chkDue.value = ci.dueDate ? gregorianToJalali(ci.dueDate) : '';
+
+  const box = document.getElementById('bItems');
+  if(box){
+    box.innerHTML = '';
+    (pur.items||[]).forEach(it=>{
+      addBuyRow({
+        productId: it.productId || '',
+        description: it.description || '',
+        unit: it.unit || 'عدد',
+        qty: it.qty || 1,
+        price: it.price || 0
+      });
+    });
+    if(!(pur.items||[]).length) addBuyRow();
+  }
+  calcBuyTotal();
+}
+
 function pageBuy(){
+  const isEdit = !!window._editingPurchase;
   return `
+  ${isEdit ? `
+  <div class="card" id="bEditBanner" style="background:var(--warning-bg);border-color:var(--warning)">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <span id="bEditBannerText" style="color:var(--warning-text);font-size:.85rem">در حال ویرایش خرید</span>
+      <button class="sm ghost" onclick="cancelEditPurchase()">انصراف از ویرایش</button>
+    </div>
+  </div>` : ''}
   <div class="card">
-    <h3>📦 ثبت خرید جدید</h3>
+    <h3>${isEdit ? '✏️ ویرایش فاکتور خرید' : '📦 ثبت خرید جدید'}</h3>
     <div class="form-grid">
       <div class="fg-item">
         <label>تاریخ (شمسی)</label>
@@ -466,7 +662,7 @@ function pageBuy(){
     </div>
 
     <div style="margin-top:12px"><b>جمع کل: <span id="bTotal">0</span> تومان</b></div>
-    <button class="success" style="margin-top:10px;width:100%" onclick="saveBuyForm()">💾 ثبت خرید</button>
+    <button id="bSaveBtn" class="success" style="margin-top:10px;width:100%" onclick="saveBuyForm()">${isEdit?'💾 ذخیره اصلاحات':'💾 ثبت خرید'}</button>
   </div>
 
   <div class="card"><h3>خریدهای اخیر</h3>
@@ -482,12 +678,16 @@ function pageBuy(){
           <span class="badge bg-${p.payment==='cash'?'success':'warning'}">${payTxt}</span>
           ${vatBadge}
         </div>
-        <button class="sm ghost" onclick="openInvoiceModal('purchase','${p.id}')">🧾 فاکتور</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="sm ghost" onclick="openInvoiceModal('purchase','${p.id}')">🧾 فاکتور</button>
+          <button class="sm ghost" onclick="startEditPurchase('${p.id}')">✏️ ویرایش</button>
+          <button class="sm danger" onclick="delPurchase('${p.id}')">حذف</button>
+        </div>
       </div>`;
     }).join('') || '<p class="muted">هنوز خریدی ثبت نشده</p>'}
   </div>`;
 }
-function addBuyRow(){
+function addBuyRow(prefill){
   const div = document.createElement('div');
   div.className = 'item-row buy-row';
   div.innerHTML = `
@@ -510,6 +710,14 @@ function addBuyRow(){
       <input class="b-price price-inp" type="number" value="0" placeholder="فی واحد" oninput="calcBuyTotal()">
     </div>`;
   document.getElementById('bItems').appendChild(div);
+
+  if(prefill){
+    div.querySelector('.prod-sel').value = prefill.productId || '';
+    div.querySelector('.desc-inp').value = prefill.description || '';
+    div.querySelector('.unit-sel').value = prefill.unit || 'عدد';
+    div.querySelector('.qty-inp').value = prefill.qty != null ? prefill.qty : 1;
+    div.querySelector('.price-inp').value = prefill.price != null ? prefill.price : 0;
+  }
   updateRowUnitLabels(div);
 }
 function onBuyProd(sel){
@@ -569,14 +777,45 @@ function saveBuyForm(){
       description: ''
     };
   }
-  recordPurchase({
-    date: iso, supplierId, payment,
-    cashAccount: payment === 'cash' ? cashAccount : null,
-    applyVat,
-    items, checkInfo
-  });
-  showAlert('✅ خرید ثبت شد');
+
+  const editPur = window._editingPurchase;
+  if(editPur){
+    try {
+      deletePurchaseRecord(editPur.id, {silent:true});
+    } catch(e){
+      showAlert('❌ ' + e.message);
+      return;
+    }
+    recordPurchase({
+      id: editPur.id, no: editPur.no,
+      date: iso, supplierId, payment,
+      cashAccount: payment === 'cash' ? cashAccount : null,
+      applyVat,
+      items, checkInfo
+    });
+    window._editingPurchase = null;
+    showAlert('✅ فاکتور خرید اصلاح شد');
+  } else {
+    recordPurchase({
+      date: iso, supplierId, payment,
+      cashAccount: payment === 'cash' ? cashAccount : null,
+      applyVat,
+      items, checkInfo
+    });
+    showAlert('✅ خرید ثبت شد');
+  }
   render();
+}
+function delPurchase(id){
+  showConfirm('این خرید حذف شود؟ سند حسابداری و اثر انبار آن برگشت داده می‌شود.', ()=>{
+    try {
+      deletePurchaseRecord(id);
+      if(window._editingPurchase && window._editingPurchase.id === id) window._editingPurchase = null;
+      render();
+    } catch(e){
+      showAlert('❌ ' + e.message);
+    }
+  });
 }
 
 // ================== AI ==================
@@ -856,20 +1095,37 @@ function saveCheckForm(){
   render();
 }
 
-// ================== صندوق و بانک ==================
+// ================== صندوق و بانک (با حذف/اصلاح) ==================
 function pageTreasury(){
   const cash = getAccountBalance('1010');
   const bank = getAccountBalance('1020');
-  const lines = DB.journal
-    .filter(l=>l.accountCode==='1010' || l.accountCode==='1020')
-    .slice().reverse().slice(0,100);
+  const treasuryLines = DB.journal.filter(l=>l.accountCode==='1010' || l.accountCode==='1020');
+  const entryMap = new Map();
+  treasuryLines.forEach((l, idx)=>{
+    if(!entryMap.has(l.entryId)){
+      entryMap.set(l.entryId, {entryId:l.entryId, date:l.date, lines:[], firstIdx:idx});
+    }
+    entryMap.get(l.entryId).lines.push(l);
+  });
+  const entries = [...entryMap.values()].sort((a,b)=> b.firstIdx - a.firstIdx);
+
+  const isEdit = !!window._editingTreasuryEntryId;
   return `
   <div class="row">
     <div class="stat green"><small>💰 صندوق</small><b class="num">${fmt(cash)}</b></div>
     <div class="stat"><small>🏦 بانک</small><b class="num">${fmt(bank)}</b></div>
   </div>
+
+  ${isEdit ? `
+  <div class="card" style="background:var(--warning-bg);border-color:var(--warning);margin-top:12px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <span style="color:var(--warning-text);font-size:.85rem">در حال اصلاح یک سند صندوق/بانک — پس از ذخیره، سند قبلی جایگزین می‌شود.</span>
+      <button class="sm ghost" onclick="cancelEditTreasury()">انصراف از اصلاح</button>
+    </div>
+  </div>` : ''}
+
   <div class="card" style="margin-top:12px">
-    <h3>💵 دریافت / پرداخت / انتقال</h3>
+    <h3>${isEdit ? '✏️ اصلاح تراکنش صندوق / بانک' : '💵 دریافت / پرداخت / انتقال'}</h3>
     <div class="form-grid">
       <div class="fg-item"><label>نوع عملیات</label><select id="trMode" onchange="onTreasuryModeChange()">
         <option value="in">دریافت (ورود پول)</option>
@@ -900,18 +1156,34 @@ function pageTreasury(){
       </div>
     </div>
     <div style="margin-top:8px"><label>توضیح</label><input id="trDesc" placeholder="اختیاری"></div>
-    <button class="success" style="margin-top:10px;width:100%" onclick="saveTreasuryForm()">💾 ثبت</button>
+    <button id="trSaveBtn" class="success" style="margin-top:10px;width:100%" onclick="saveTreasuryForm()">${isEdit?'💾 ذخیره اصلاحات':'💾 ثبت'}</button>
   </div>
+
   <div class="card"><h3>گردش صندوق و بانک</h3>
-    <table><thead><tr><th>تاریخ</th><th>محل</th><th>شرح</th><th>بدهکار</th><th>بستانکار</th></tr></thead><tbody>
-      ${lines.map(l=>`<tr>
-        <td>${gregorianToJalali(l.date)}</td>
-        <td>${l.accountCode==='1010'?'صندوق':'بانک'}</td>
-        <td>${esc(l.description||'')}</td>
-        <td class="num">${l.debit?fmt(l.debit):''}</td>
-        <td class="num">${l.credit?fmt(l.credit):''}</td>
-      </tr>`).join('') || '<tr><td colspan="5" class="muted">گردشی ثبت نشده</td></tr>'}
-    </tbody></table>
+    <table>
+      <thead><tr><th>تاریخ</th><th>محل</th><th>شرح</th><th>بدهکار</th><th>بستانکار</th><th>عملیات</th></tr></thead>
+      <tbody>
+      ${entries.map(e=>{
+        const accounts = e.lines.map(l=>l.accountCode==='1010'?'صندوق':'بانک').filter((v,i,a)=>a.indexOf(v)===i).join(' / ');
+        const dr = e.lines.reduce((a,l)=>a+(l.debit||0),0);
+        const cr = e.lines.reduce((a,l)=>a+(l.credit||0),0);
+        const canEdit = ['treasury','transfer'].includes(e.lines[0].source);
+        return `<tr>
+          <td>${gregorianToJalali(e.date)}</td>
+          <td>${accounts}</td>
+          <td>${esc(e.lines[0].description||'')}</td>
+          <td class="num">${dr?fmt(dr):''}</td>
+          <td class="num">${cr?fmt(cr):''}</td>
+          <td>
+            <div style="display:flex;gap:4px;justify-content:center">
+              ${canEdit ? `<button class="sm ghost" onclick="startEditTreasury('${e.entryId}')">✏️</button>` : ''}
+              <button class="sm danger" onclick="confirmDeleteTreasuryEntry('${e.entryId}')">🗑</button>
+            </div>
+          </td>
+        </tr>`;
+      }).join('') || '<tr><td colspan="6" class="muted">گردشی ثبت نشده</td></tr>'}
+      </tbody>
+    </table>
   </div>`;
 }
 function onTreasuryModeChange(){
@@ -942,12 +1214,55 @@ function onTreasuryPartyTypeChange(){
   }
   onTreasuryModeChange();
 }
+function startEditTreasury(entryId){
+  const info = getTreasuryEntryInfo(entryId);
+  if(!info){ showAlert('سند پیدا نشد'); return; }
+  window._editingTreasuryEntryId = entryId;
+  render();
+  const setVal = (id, v)=>{ const el = document.getElementById(id); if(el) el.value = v; };
+  setVal('trMode', info.mode);
+  setVal('trDate', gregorianToJalali(info.date));
+  setVal('trAmt', info.amount);
+  setVal('trDesc', info.description || '');
+  if(info.mode === 'transfer'){
+    setVal('trFrom', info.from);
+    setVal('trTo', info.to);
+    onTreasuryModeChange();
+  } else {
+    setVal('trAccount', info.account);
+    setVal('trPartyType', info.partyType || 'other');
+    onTreasuryPartyTypeChange();
+    if(info.partyId) setVal('trParty', info.partyId);
+    onTreasuryModeChange();
+  }
+}
+function cancelEditTreasury(){
+  window._editingTreasuryEntryId = null;
+  render();
+}
+function confirmDeleteTreasuryEntry(entryId){
+  showConfirm('این سند حذف شود؟ اثر آن روی صندوق/بانک برگشت داده می‌شود.', ()=>{
+    try {
+      deleteJournalEntry(entryId);
+      if(window._editingTreasuryEntryId === entryId) window._editingTreasuryEntryId = null;
+      render();
+    } catch(e){
+      showAlert('❌ ' + e.message);
+    }
+  });
+}
 function saveTreasuryForm(){
   const mode = document.getElementById('trMode').value;
   const date = parseJalaliInputToISO(document.getElementById('trDate').value) || todayISO();
   const amount = num(document.getElementById('trAmt').value);
   const description = document.getElementById('trDesc').value.trim();
   if(!amount || amount <= 0){ showAlert('مبلغ را وارد کنید'); return; }
+
+  const editId = window._editingTreasuryEntryId;
+  if(editId){
+    try { deleteJournalEntry(editId); } catch(e){ showAlert('❌ '+e.message); return; }
+    window._editingTreasuryEntryId = null;
+  }
 
   if(mode === 'transfer'){
     const from = document.getElementById('trFrom').value;
@@ -967,7 +1282,7 @@ function saveTreasuryForm(){
       allocateCustomerPayment(partyId, amount, 'treasury', null, date, description || 'دریافت از مشتری');
     }
   }
-  showAlert('✅ ثبت شد');
+  showAlert(editId ? '✅ سند اصلاح شد' : '✅ ثبت شد');
   render();
 }
 
@@ -1028,15 +1343,29 @@ function renderJournalList(){
         <td class="num">${l.credit?fmt(l.credit):''}</td>
       </tr>`;
     }).join('');
+    const deletable = !['sale','purchase','sale_return','purchase_return'].includes(e.source);
     return `<div class="journal-entry">
       <div class="journal-head">
         <span><b>${gregorianToJalali(e.date)}</b> — ${esc(e.description||'')}</span>
-        <span class="badge bg-info">${esc(sourceLabel(e.source))}</span>
+        <div style="display:flex;gap:6px;align-items:center">
+          <span class="badge bg-info">${esc(sourceLabel(e.source))}</span>
+          ${deletable ? `<button class="sm danger" onclick="confirmDeleteJournal('${e.entryId}')">🗑</button>` : ''}
+        </div>
       </div>
       <table><thead><tr><th>حساب</th><th>بدهکار</th><th>بستانکار</th></tr></thead><tbody>${rows}</tbody>
       <tfoot><tr style="font-weight:700"><td>جمع</td><td class="num">${fmt(dr)}</td><td class="num">${fmt(cr)}</td></tr></tfoot></table>
     </div>`;
   }).join('');
+}
+function confirmDeleteJournal(entryId){
+  showConfirm('این سند روزنامه حذف شود؟', ()=>{
+    try {
+      deleteJournalEntry(entryId);
+      renderJournalList();
+    } catch(e){
+      showAlert('❌ ' + e.message);
+    }
+  });
 }
 
 // ================== گزارش‌ها ==================
@@ -1734,6 +2063,9 @@ function renderInvoiceModal(){
   const returnBtn = ctx.type==='sale'
     ? `<button class="ghost" onclick="openSaleReturnModal('${doc.id}')">↩️ برگشت از فروش</button>`
     : `<button class="ghost" onclick="openPurchaseReturnModal('${doc.id}')">↩️ برگشت از خرید</button>`;
+  const editBtn = ctx.type==='sale'
+    ? `<button class="ghost" onclick="startEditSale('${doc.id}')">✏️ ویرایش</button>`
+    : `<button class="ghost" onclick="startEditPurchase('${doc.id}')">✏️ ویرایش</button>`;
 
   const r = document.getElementById('modalRoot');
   r.innerHTML = `
@@ -1752,6 +2084,7 @@ function renderInvoiceModal(){
           <button class="ghost" onclick="shareInvoice('${ctx.type}','${ctx.id}')">📤 اشتراک‌گذاری</button>
           <button class="success" onclick="waInvoice('${ctx.type}','${ctx.id}')">🟢 واتساپ</button>
           <button class="ghost" onclick="smsInvoice('${ctx.type}','${ctx.id}')">✉️ پیامک</button>
+          ${editBtn}
           ${settleBtn}
           ${returnBtn}
           <button class="ghost" onclick="closeModal()">بستن</button>

@@ -236,14 +236,16 @@ function recordSale(sale){
     }
   });
 
-  const saleId = uid();
+  const saleId = sale.id || uid();
   const saleNo = sale.no || nextSaleNo();
-  addJournalEntry(lines, 'فروش #'+saleNo, 'sale');
+  const journalEntryId = addJournalEntry(lines, 'فروش #'+saleNo, 'sale');
 
+  let checkId = null;
   if(sale.payment==='check' && total > 0){
     const ci = sale.checkInfo || {};
+    checkId = uid();
     DB.checks.push({
-      id: uid(),
+      id: checkId,
       number: ci.number || ('چک فروش-'+saleNo),
       bank: ci.bank || '',
       sayad: ci.sayad || '',
@@ -258,6 +260,7 @@ function recordSale(sale){
 
   DB.sales.push({
     ...sale, items: saleItems, id: saleId, no: saleNo,
+    journalEntryId, checkId,
     payment: sale.payment||'cash',
     cashAccount: sale.payment==='cash' ? cashAccount : null,
     applyVat,
@@ -312,14 +315,16 @@ function recordPurchase(pur){
     }
   });
 
-  const purId = uid();
+  const purId = pur.id || uid();
   const purNo = pur.no || nextPurchaseNo();
-  addJournalEntry(lines, 'خرید #'+purNo, 'purchase');
+  const journalEntryId = addJournalEntry(lines, 'خرید #'+purNo, 'purchase');
 
+  let checkId = null;
   if(pur.payment==='check' && total > 0){
     const ci = pur.checkInfo || {};
+    checkId = uid();
     DB.checks.push({
-      id: uid(),
+      id: checkId,
       number: ci.number || ('چک خرید-'+purNo),
       bank: ci.bank || '',
       sayad: ci.sayad || '',
@@ -334,11 +339,110 @@ function recordPurchase(pur){
 
   DB.purchases.push({
     ...pur, items: purItems, id: purId, no: purNo,
+    journalEntryId, checkId,
     payment: pur.payment||'cash',
     cashAccount: pur.payment==='cash' ? cashAccount : null,
     applyVat,
     subtotal, vat: vatTotal, total, vatRate
   });
+  save();
+}
+
+// ================== حذف / اصلاح فروش و خرید ==================
+function recalcProductCost(prodId){
+  const prod = DB.products.find(p=>p.id===prodId);
+  if(!prod) return;
+  let totalQty = 0, totalCost = 0;
+  DB.purchases.forEach(p=>{
+    (p.items||[]).forEach(it=>{
+      if(it.productId===prodId && it.qty>0){
+        totalQty += it.qty;
+        totalCost += it.qty * (it.price||0);
+      }
+    });
+  });
+  if(totalQty > 0) prod.cost = totalCost / totalQty;
+}
+
+function deleteSaleRecord(saleId, opts){
+  opts = opts || {};
+  const sale = DB.sales.find(s=>s.id===saleId);
+  if(!sale) return;
+  if(!opts.silent){
+    const rets = (DB.saleReturns||[]).filter(r=>r.saleId===saleId);
+    if(rets.length){
+      throw new Error('برای این فاکتور برگشت از فروش ثبت شده است؛ امکان حذف/ویرایش مستقیم وجود ندارد.');
+    }
+  }
+
+  const eids = new Set();
+  if(sale.journalEntryId) eids.add(sale.journalEntryId);
+  DB.journal.forEach(l=>{
+    if(l.source==='sale' && l.description==='فروش #'+(sale.no||'')) eids.add(l.entryId);
+  });
+  if(eids.size){
+    DB.journal = DB.journal.filter(l=>!eids.has(l.entryId));
+  }
+
+  if(sale.payment==='check'){
+    DB.checks = DB.checks.filter(c=>{
+      if(sale.checkId && c.id===sale.checkId && c.status==='pending') return false;
+      if(c.number === 'چک فروش-'+(sale.no||'') && c.status==='pending') return false;
+      if(sale.checkInfo && c.number===sale.checkInfo.number && c.status==='pending' && c.amount===sale.total && c.date===sale.date) return false;
+      return true;
+    });
+  }
+
+  (sale.items||[]).forEach(it=>{
+    const prod = DB.products.find(p=>p.id===it.productId);
+    if(prod) prod.stock = (prod.stock||0) + (it.qty||0);
+  });
+
+  DB.allocations = (DB.allocations||[]).filter(a=>a.saleId!==saleId);
+  DB.sales = DB.sales.filter(s=>s.id!==saleId);
+  save();
+}
+
+function deletePurchaseRecord(purId, opts){
+  opts = opts || {};
+  const pur = DB.purchases.find(p=>p.id===purId);
+  if(!pur) return;
+  if(!opts.silent){
+    const rets = (DB.purchaseReturns||[]).filter(r=>r.purchaseId===purId);
+    if(rets.length){
+      throw new Error('برای این خرید برگشت از خرید ثبت شده است؛ امکان حذف/ویرایش مستقیم وجود ندارد.');
+    }
+  }
+
+  const eids = new Set();
+  if(pur.journalEntryId) eids.add(pur.journalEntryId);
+  DB.journal.forEach(l=>{
+    if(l.source==='purchase' && l.description==='خرید #'+(pur.no||'')) eids.add(l.entryId);
+  });
+  if(eids.size){
+    DB.journal = DB.journal.filter(l=>!eids.has(l.entryId));
+  }
+
+  if(pur.payment==='check'){
+    DB.checks = DB.checks.filter(c=>{
+      if(pur.checkId && c.id===pur.checkId && c.status==='pending') return false;
+      if(c.number === 'چک خرید-'+(pur.no||'') && c.status==='pending') return false;
+      if(pur.checkInfo && c.number===pur.checkInfo.number && c.status==='pending' && c.amount===pur.total && c.date===pur.date) return false;
+      return true;
+    });
+  }
+
+  const prodIds = new Set();
+  (pur.items||[]).forEach(it=>{
+    const prod = DB.products.find(p=>p.id===it.productId);
+    if(prod){
+      prod.stock = (prod.stock||0) - (it.qty||0);
+      prodIds.add(prod.id);
+    }
+  });
+
+  DB.purchases = DB.purchases.filter(p=>p.id!==purId);
+  prodIds.forEach(pid=>recalcProductCost(pid));
   save();
 }
 
@@ -451,21 +555,86 @@ function postTreasury(tx){
     }
     lines.push({accountCode:cashAcc, debit:0, credit:amount, date});
   }
-  addJournalEntry(lines, tx.description || (tx.direction==='in' ? 'دریافت' : 'پرداخت'), 'treasury');
+  const eid = addJournalEntry(lines, tx.description || (tx.direction==='in' ? 'دریافت' : 'پرداخت'), 'treasury');
   save();
+  return eid;
 }
 function postTransfer(tx){
   const date = tx.date || todayISO();
   const amount = tx.amount || 0;
   const fromAcc = tx.from === 'bank' ? '1020' : '1010';
   const toAcc = tx.to === 'bank' ? '1020' : '1010';
-  if(fromAcc === toAcc) return;
+  if(fromAcc === toAcc) return null;
   const lines = [
     {accountCode:toAcc, debit:amount, credit:0, date},
     {accountCode:fromAcc, debit:0, credit:amount, date}
   ];
-  addJournalEntry(lines, tx.description || 'انتقال بین صندوق و بانک', 'transfer');
+  const eid = addJournalEntry(lines, tx.description || 'انتقال بین صندوق و بانک', 'transfer');
   save();
+  return eid;
+}
+
+// ================== حذف سند بانکی / روزنامه ==================
+function deleteJournalEntry(entryId){
+  const lines = DB.journal.filter(l=>l.entryId===entryId);
+  if(!lines.length) return;
+  const src = lines[0].source;
+  if(src === 'sale' || src === 'purchase'){
+    throw new Error('برای حذف فاکتور فروش یا خرید، از صفحهٔ فروش یا خرید استفاده کنید.');
+  }
+  if(src === 'sale_return' || src === 'purchase_return'){
+    throw new Error('برای حذف برگشت از فروش/خرید، امکان حذف مستقیم سند وجود ندارد.');
+  }
+  if(src === 'settle_invoice'){
+    const amtLine = lines.find(l=>l.accountCode==='1031');
+    const amt = amtLine ? (amtLine.credit||amtLine.debit) : 0;
+    const date = lines[0].date;
+    const idx = (DB.allocations||[]).findIndex(a=>a.sourceType==='settle' && a.amount===amt && a.date===date);
+    if(idx !== -1) DB.allocations.splice(idx,1);
+  }
+  if(src === 'check_create'){
+    const desc = lines[0].description || '';
+    const m = desc.match(/#(.*)/);
+    if(m){
+      const numTxt = m[1].trim();
+      DB.checks = DB.checks.filter(c=>!(c.number===numTxt && c.status==='pending'));
+    }
+  }
+  DB.journal = DB.journal.filter(l=>l.entryId!==entryId);
+  save();
+}
+
+function getTreasuryEntryInfo(entryId){
+  const lines = DB.journal.filter(l=>l.entryId===entryId);
+  if(!lines.length) return null;
+  const date = lines[0].date;
+  const description = lines[0].description || '';
+  const cashLine = lines.find(l=>l.accountCode==='1010');
+  const bankLine = lines.find(l=>l.accountCode==='1020');
+  if(cashLine && bankLine){
+    const from = (cashLine.credit||0) > 0 ? 'cash' : 'bank';
+    const to = (cashLine.debit||0) > 0 ? 'cash' : 'bank';
+    return {
+      mode:'transfer', date, description,
+      amount: cashLine.debit || cashLine.credit,
+      from, to
+    };
+  }
+  const cashOrBank = cashLine || bankLine;
+  if(!cashOrBank) return null;
+  const account = cashLine ? 'cash' : 'bank';
+  const isIn = (cashOrBank.debit||0) > 0;
+  const amount = isIn ? cashOrBank.debit : cashOrBank.credit;
+  const otherLine = lines.find(l=>l!==cashOrBank);
+  let partyType = 'other', partyId = null;
+  if(otherLine){
+    if(otherLine.accountCode==='1031'){ partyType='customer'; partyId=otherLine.subsidiaryId; }
+    else if(otherLine.accountCode==='2011'){ partyType='supplier'; partyId=otherLine.subsidiaryId; }
+  }
+  return {
+    mode: isIn ? 'in' : 'out',
+    date, description, amount, account, partyType, partyId
+  };
 }
 
 // ================== تسویه فاکتورهای نسیه ==================
