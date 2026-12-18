@@ -3,7 +3,7 @@ const DB_KEY = 'shop_accounting_v4';
 const DEFAULT_SETTINGS = {
   vatRate: 10, groqKey: '', model: '', modelsCache: [], notifyBrowser: false,
   storeName: 'فروشگاه ودودیان', storePhone: '', storeAddress: '',
-  showWatermark: true, showStampSignature: true
+  showInvoiceLogo: true, showStampSignature: true
 };
 let DB = JSON.parse(
   localStorage.getItem(DB_KEY) ||
@@ -188,19 +188,26 @@ function nextPurchaseNo(){
 // ================== ثبت فروش ==================
 function recordSale(sale){
   const vatRate = DB.settings.vatRate / 100;
+  const applyVat = sale.applyVat !== false;
+  const cashAccount = sale.cashAccount === 'bank' ? 'bank' : 'cash';
+
   const saleItems = (sale.items||[]).map(it=>{
     const prod = DB.products.find(p=>p.id===it.productId);
-    return {...it, cost: it.cost != null ? it.cost : (prod ? (prod.cost||0) : 0)};
+    return {
+      ...it,
+      unit: it.unit || (prod && prod.unit) || 'عدد',
+      cost: it.cost != null ? it.cost : (prod ? (prod.cost||0) : 0)
+    };
   });
   let gross = 0;
   saleItems.forEach(it=>{ gross += it.qty * it.price; });
   const discount = sale.discount || 0;
   const netSales = Math.max(gross - discount, 0);
-  const vatTotal = netSales * vatRate;
+  const vatTotal = applyVat ? (netSales * vatRate) : 0;
   const total = netSales + vatTotal;
 
   let debitAcc, subsidiary = {};
-  if(sale.payment==='cash') debitAcc='1010';
+  if(sale.payment==='cash') debitAcc = cashAccount === 'bank' ? '1020' : '1010';
   else if(sale.payment==='check'){
     debitAcc='1041';
     if(sale.customerId) subsidiary={subsidiaryType:'customer',subsidiaryId:sale.customerId};
@@ -211,9 +218,11 @@ function recordSale(sale){
 
   const lines = [
     {accountCode:debitAcc, debit:total, credit:0, date:sale.date, ...subsidiary},
-    {accountCode:'4010', debit:0, credit:netSales, date:sale.date},
-    {accountCode:'2030', debit:0, credit:vatTotal, date:sale.date}
+    {accountCode:'4010', debit:0, credit:netSales, date:sale.date}
   ];
+  if(vatTotal > 0){
+    lines.push({accountCode:'2030', debit:0, credit:vatTotal, date:sale.date});
+  }
 
   saleItems.forEach(it=>{
     const prod = DB.products.find(p=>p.id===it.productId);
@@ -249,6 +258,9 @@ function recordSale(sale){
 
   DB.sales.push({
     ...sale, items: saleItems, id: saleId, no: saleNo,
+    payment: sale.payment||'cash',
+    cashAccount: sale.payment==='cash' ? cashAccount : null,
+    applyVat,
     subtotal: netSales, gross, discount, vat: vatTotal, total, vatRate
   });
   save();
@@ -257,13 +269,23 @@ function recordSale(sale){
 // ================== ثبت خرید ==================
 function recordPurchase(pur){
   const vatRate = DB.settings.vatRate / 100;
+  const applyVat = pur.applyVat !== false;
+  const cashAccount = pur.cashAccount === 'bank' ? 'bank' : 'cash';
+
+  const purItems = (pur.items||[]).map(it=>{
+    const prod = DB.products.find(p=>p.id===it.productId);
+    return {
+      ...it,
+      unit: it.unit || (prod && prod.unit) || 'عدد'
+    };
+  });
   let subtotal = 0;
-  pur.items.forEach(it=>{ subtotal += it.qty*it.price; });
-  const vatTotal = subtotal * vatRate;
+  purItems.forEach(it=>{ subtotal += it.qty*it.price; });
+  const vatTotal = applyVat ? (subtotal * vatRate) : 0;
   const total = subtotal + vatTotal;
 
   let creditAcc, subsidiary = {};
-  if(pur.payment==='cash') creditAcc='1010';
+  if(pur.payment==='cash') creditAcc = cashAccount === 'bank' ? '1020' : '1010';
   else if(pur.payment==='check'){
     creditAcc='2021';
     if(pur.supplierId) subsidiary={subsidiaryType:'supplier',subsidiaryId:pur.supplierId};
@@ -273,12 +295,14 @@ function recordPurchase(pur){
   }
 
   const lines = [
-    {accountCode:'1050', debit:subtotal, credit:0, date:pur.date},
-    {accountCode:'1060', debit:vatTotal, credit:0, date:pur.date},
-    {accountCode:creditAcc, debit:0, credit:total, date:pur.date, ...subsidiary}
+    {accountCode:'1050', debit:subtotal, credit:0, date:pur.date}
   ];
+  if(vatTotal > 0){
+    lines.push({accountCode:'1060', debit:vatTotal, credit:0, date:pur.date});
+  }
+  lines.push({accountCode:creditAcc, debit:0, credit:total, date:pur.date, ...subsidiary});
 
-  pur.items.forEach(it=>{
+  purItems.forEach(it=>{
     const prod = DB.products.find(p=>p.id===it.productId);
     if(prod){
       const oldQty = prod.stock||0, oldCost = prod.cost||0;
@@ -309,7 +333,11 @@ function recordPurchase(pur){
   }
 
   DB.purchases.push({
-    ...pur, id: purId, no: purNo, subtotal, vat: vatTotal, total, vatRate
+    ...pur, items: purItems, id: purId, no: purNo,
+    payment: pur.payment||'cash',
+    cashAccount: pur.payment==='cash' ? cashAccount : null,
+    applyVat,
+    subtotal, vat: vatTotal, total, vatRate
   });
   save();
 }
@@ -377,7 +405,6 @@ function bounceCheck(cid){
   const c = DB.checks.find(x=>x.id===cid);
   if(!c || c.status!=='pending') return;
   c.status = 'bounced';
-  // اگر این چک به فاکتورهای نسیه تخصیص داده شده بود، تخصیص را برگردان
   DB.allocations = (DB.allocations||[]).filter(a => !(a.sourceType==='check' && a.sourceId===c.id));
   const lines = [];
   if(c.type === 'receivable'){
@@ -513,13 +540,13 @@ function processSaleReturn(saleId, qtyByIndex, refundType, reason, dateISO){
   const sale = DB.sales.find(s=>s.id===saleId);
   if(!sale) throw new Error('فاکتور پیدا نشد');
   const grossTotal = (sale.items||[]).reduce((a,it)=>a+(it.qty||0)*(it.price||0),0);
-  const vatRate = sale.vatRate != null ? sale.vatRate : (sale.subtotal>0 ? sale.vat/sale.subtotal : DB.settings.vatRate/100);
+  const vatRate = sale.applyVat === false ? 0 : (sale.vatRate != null ? sale.vatRate : (sale.subtotal>0 ? sale.vat/sale.subtotal : DB.settings.vatRate/100));
   let returnGross=0, cogsReturn=0;
   const items=[];
   (sale.items||[]).forEach((it, idx)=>{
     const q = qtyByIndex[idx] || 0;
     if(q<=0) return;
-    if(q > (it.qty||0) + 0.0001) throw new Error('تعداد برگشتی بیشتر از تعداد فاکتور است: ' + (it.description||''));
+    if(q > (it.qty||0) + 0.0001) throw new Error('مقدار برگشتی بیشتر از فاکتور است: ' + (it.description||''));
     const gross = q * (it.price||0);
     const costUnit = it.cost != null ? it.cost : (DB.products.find(p=>p.id===it.productId)?.cost||0);
     const costAmt = q * costUnit;
@@ -527,6 +554,7 @@ function processSaleReturn(saleId, qtyByIndex, refundType, reason, dateISO){
     cogsReturn += costAmt;
     items.push({
       productId: it.productId||null, description: it.description||'',
+      unit: it.unit||'عدد',
       qty:q, price:it.price||0, gross, costUnit, costAmount:costAmt
     });
   });
@@ -539,9 +567,11 @@ function processSaleReturn(saleId, qtyByIndex, refundType, reason, dateISO){
   const refund = (refundType === 'credit' && sale.customerId) ? 'credit' : 'cash';
 
   const lines = [
-    {accountCode:'4010', debit:netAmount, credit:0, date:dateISO},
-    {accountCode:'2030', debit:vatAmount, credit:0, date:dateISO}
+    {accountCode:'4010', debit:netAmount, credit:0, date:dateISO}
   ];
+  if(vatAmount > 0){
+    lines.push({accountCode:'2030', debit:vatAmount, credit:0, date:dateISO});
+  }
   if(refund === 'credit'){
     lines.push({accountCode:'1031', debit:0, credit:totalAmount, date:dateISO, subsidiaryType:'customer', subsidiaryId:sale.customerId});
   } else {
@@ -572,16 +602,16 @@ function processSaleReturn(saleId, qtyByIndex, refundType, reason, dateISO){
 function processPurchaseReturn(purchaseId, qtyByIndex, refundType, reason, dateISO){
   const pur = DB.purchases.find(p=>p.id===purchaseId);
   if(!pur) throw new Error('خرید پیدا نشد');
-  const vatRate = pur.vatRate != null ? pur.vatRate : (pur.subtotal>0 ? pur.vat/pur.subtotal : DB.settings.vatRate/100);
+  const vatRate = pur.applyVat === false ? 0 : (pur.vatRate != null ? pur.vatRate : (pur.subtotal>0 ? pur.vat/pur.subtotal : DB.settings.vatRate/100));
   let retSubtotal=0;
   const items=[];
   (pur.items||[]).forEach((it, idx)=>{
     const q = qtyByIndex[idx] || 0;
     if(q<=0) return;
-    if(q > (it.qty||0) + 0.0001) throw new Error('تعداد برگشتی بیشتر از تعداد خرید است: ' + (it.description||''));
+    if(q > (it.qty||0) + 0.0001) throw new Error('مقدار برگشتی بیشتر از خرید است: ' + (it.description||''));
     const subtotal = q*(it.price||0);
     retSubtotal += subtotal;
-    items.push({productId:it.productId||null, description:it.description||'', qty:q, price:it.price||0, subtotal});
+    items.push({productId:it.productId||null, description:it.description||'', unit:it.unit||'عدد', qty:q, price:it.price||0, subtotal});
   });
   if(!items.length) throw new Error('هیچ کالایی برای برگشت انتخاب نشده');
 
@@ -590,9 +620,11 @@ function processPurchaseReturn(purchaseId, qtyByIndex, refundType, reason, dateI
   const refund = (refundType === 'credit' && pur.supplierId) ? 'credit' : 'cash';
 
   const lines = [
-    {accountCode:'1050', debit:0, credit:retSubtotal, date:dateISO},
-    {accountCode:'1060', debit:0, credit:retVat, date:dateISO}
+    {accountCode:'1050', debit:0, credit:retSubtotal, date:dateISO}
   ];
+  if(retVat > 0){
+    lines.push({accountCode:'1060', debit:0, credit:retVat, date:dateISO});
+  }
   if(refund === 'credit'){
     lines.push({accountCode:'2011', debit:totalAmount, credit:0, date:dateISO, subsidiaryType:'supplier', subsidiaryId:pur.supplierId});
   } else {
@@ -687,6 +719,7 @@ function computeReport(fromISO, toISO){
       const key = it.productId || it.description || '—';
       if(!prodMap.has(key)) prodMap.set(key, {
         name: it.description || (DB.products.find(p=>p.id===it.productId)?.name) || '—',
+        unit: it.unit || 'عدد',
         qty:0, revenue:0, cost:0
       });
       const m = prodMap.get(key);

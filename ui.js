@@ -17,8 +17,6 @@ function applySettingsUI(){
   const brand = document.getElementById('brandText');
   if(brand) brand.textContent = '📊 حسابداری ' + name;
   document.title = 'حسابداری ' + name;
-  const wm = document.getElementById('bgWatermark');
-  if(wm) wm.classList.toggle('hidden', !s.showWatermark);
 }
 
 // ================== رندر صفحات ==================
@@ -55,10 +53,12 @@ function render(){
   if(page==='sale'){
     const box = document.getElementById('sItems');
     if(box && !box.querySelector('.sale-row')) addSaleRow();
+    toggleCheckFields('s');
   }
   if(page==='buy'){
     const box = document.getElementById('bItems');
     if(box && !box.querySelector('.buy-row')) addBuyRow();
+    toggleCheckFields('b');
   }
   if(page==='treasury'){
     onTreasuryModeChange();
@@ -204,51 +204,98 @@ function toggleCheckFields(prefix){
   const pay = document.getElementById(prefix+'Pay')?.value;
   const box = document.getElementById(prefix+'CheckFields');
   if(box) box.classList.toggle('hidden', pay !== 'check');
+  const cashWrap = document.getElementById(prefix+'CashAccWrap');
+  if(cashWrap) cashWrap.classList.toggle('hidden', pay !== 'cash');
+}
+
+function updateRowUnitLabels(row){
+  const unit = row.querySelector('.unit-sel')?.value || 'عدد';
+  const qty = row.querySelector('.qty-inp');
+  const price = row.querySelector('.price-inp');
+  if(qty) qty.placeholder = unit === 'کیلوگرم' ? 'وزن (kg)' : 'تعداد';
+  if(price) price.placeholder = unit === 'کیلوگرم' ? 'فی هر کیلو' : 'فی هر عدد';
 }
 
 function pageSale(){
   return `
   <div class="card">
     <h3>🧾 ثبت فروش جدید</h3>
-    <div class="row">
-      <div><label>تاریخ (شمسی)</label><input id="sDate" value="${todayJalali()}" placeholder="۱۴۰۵/۰۳/۱۵"></div>
-      <div>
-        <label>مشتری <button class="plus" onclick="addQuickParty('sale')" title="افزودن مشتری جدید">+</button></label>
+    <div class="form-grid">
+      <div class="fg-item">
+        <label>تاریخ (شمسی)</label>
+        <input id="sDate" value="${todayJalali()}" placeholder="۱۴۰۵/۰۳/۱۵">
+      </div>
+      <div class="fg-item">
+        <label>مشتری <button type="button" class="plus" onclick="addQuickParty('sale')" title="افزودن مشتری جدید">+</button></label>
         <select id="sCust">
-          <option value="">— بدون مشتری (فروش نقدی) —</option>
+          <option value="">— بدون مشتری (نقدی) —</option>
           ${DB.customers.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}
         </select>
       </div>
-      <div><label>پرداخت</label><select id="sPay" onchange="toggleCheckFields('s')">
-        <option value="cash">نقدی</option><option value="credit">نسیه</option><option value="check">چک</option>
-      </select></div>
-      <div><label>تخفیف</label><input id="sDisc" type="number" value="0" oninput="calcSaleTotal()"></div>
+      <div class="fg-item">
+        <label>پرداخت</label>
+        <select id="sPay" onchange="toggleCheckFields('s')">
+          <option value="cash">نقدی</option>
+          <option value="credit">نسیه</option>
+          <option value="check">چک</option>
+        </select>
+      </div>
+      <div class="fg-item" id="sCashAccWrap">
+        <label>محل دریافت</label>
+        <select id="sCashAcc">
+          <option value="cash">صندوق</option>
+          <option value="bank">بانک</option>
+        </select>
+      </div>
+      <div class="fg-item">
+        <label>تخفیف (تومان)</label>
+        <input id="sDisc" type="number" value="0" oninput="calcSaleTotal()">
+      </div>
     </div>
+
     <div id="sCheckFields" class="check-fields hidden">
-      <div class="row">
-        <div><label>شماره چک</label><input id="sChkNum" placeholder="مثلاً ۱۲۳۴۵۶"></div>
-        <div><label>شماره صیادی</label><input id="sChkSayad" placeholder="اختیاری"></div>
-        <div><label>بانک</label><input id="sChkBank" placeholder="مثلاً ملی"></div>
-        <div><label>تاریخ سررسید (شمسی)</label><input id="sChkDue" placeholder="۱۴۰۵/۰۴/۱۰"></div>
+      <div class="form-grid">
+        <div class="fg-item"><label>شماره چک</label><input id="sChkNum" placeholder="مثلاً ۱۲۳۴۵۶"></div>
+        <div class="fg-item"><label>شماره صیادی</label><input id="sChkSayad" placeholder="اختیاری"></div>
+        <div class="fg-item"><label>بانک</label><input id="sChkBank" placeholder="مثلاً ملی"></div>
+        <div class="fg-item"><label>تاریخ سررسید (شمسی)</label><input id="sChkDue" placeholder="۱۴۰۵/۰۴/۱۰"></div>
       </div>
       <div class="hint">برای یادآوری خودکار، تاریخ سررسید را وارد کنید.</div>
     </div>
-    <div style="margin-top:10px"><label>اقلام</label><div id="sItems"></div>
-    <button class="sm ghost" style="margin-top:6px" onclick="addSaleRow()">+ افزودن قلم</button></div>
-    <div style="margin-top:12px"><b>جمع کل (با ارزش افزوده ${DB.settings.vatRate}٪): <span id="sTotal">0</span> تومان</b></div>
+
+    <div class="vat-toggle-row">
+      <label style="margin:0;cursor:pointer">
+        <input type="checkbox" id="sApplyVat" checked onchange="calcSaleTotal()">
+        محاسبه ارزش افزوده (${DB.settings.vatRate}٪) برای این فاکتور
+      </label>
+    </div>
+
+    <div style="margin-top:10px">
+      <label>اقلام (برای کالاهای وزنی، واحد «کیلوگرم» را انتخاب کنید)</label>
+      <div id="sItems"></div>
+      <button type="button" class="sm ghost" style="margin-top:8px" onclick="addSaleRow()">+ افزودن قلم</button>
+    </div>
+
+    <div style="margin-top:12px"><b>جمع کل: <span id="sTotal">0</span> تومان</b></div>
     <button class="success" style="margin-top:10px;width:100%" onclick="saveSaleForm()">💾 ثبت فروش</button>
   </div>
+
   <div class="card"><h3>فروش‌های اخیر</h3>
     ${DB.sales.slice().reverse().slice(0,15).map(s=>{
       const rem = s.payment==='credit' ? saleRemaining(s) : 0;
       const creditBadge = s.payment==='credit'
         ? (rem<=0.01 ? '<span class="badge bg-success">نسیه تسویه</span>' : `<span class="badge bg-warning">باقی: ${fmt(rem)}</span>`)
         : '';
-      return `<div style="border-bottom:1px solid var(--border);padding:8px 0;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      const payTxt = s.payment==='cash'
+        ? (s.cashAccount==='bank' ? 'نقدی (بانک)' : 'نقدی (صندوق)')
+        : (s.payment==='credit' ? 'نسیه' : 'چک');
+      const vatBadge = s.applyVat === false ? '<span class="badge bg-info">بدون مالیات</span>' : '';
+      return `<div style="border-bottom:1px solid var(--border);padding:10px 0;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
         <div style="flex:1;min-width:180px">
           <b>فاکتور ${esc(s.no||'—')}</b> — ${gregorianToJalali(s.date)} — ${esc(s.customerId ? partyName('customer', s.customerId) : 'نقدی')} —
           <span class="num">${fmt(s.total)}</span> تومان
-          <span class="badge bg-${s.payment==='cash'?'success':'warning'}">${s.payment==='cash'?'نقدی':s.payment==='credit'?'نسیه':'چک'}</span>
+          <span class="badge bg-${s.payment==='cash'?'success':'warning'}">${payTxt}</span>
+          ${vatBadge}
           ${creditBadge}
         </div>
         <div style="display:flex;gap:6px">
@@ -263,43 +310,60 @@ function addSaleRow(){
   const div = document.createElement('div');
   div.className = 'item-row sale-row';
   div.innerHTML = `
-    <select class="s-prod" onchange="onSaleProd(this)">
-      <option value="">— کالا —</option>
-      ${DB.products.map(p=>`<option value="${p.id}" data-price="${p.price}">${esc(p.name)}</option>`).join('')}
-    </select>
-    <input class="s-desc" placeholder="شرح">
-    <input class="s-qty" type="number" value="1" placeholder="تعداد" oninput="calcSaleTotal()" style="max-width:65px">
-    <input class="s-price" type="number" value="0" placeholder="فی" oninput="calcSaleTotal()" style="max-width:95px">
-    <button class="danger" onclick="this.parentElement.remove();calcSaleTotal()">×</button>`;
+    <div class="ir-main">
+      <select class="s-prod prod-sel" onchange="onSaleProd(this)">
+        <option value="">— انتخاب کالا —</option>
+        ${DB.products.map(p=>`<option value="${p.id}" data-price="${p.price}" data-unit="${esc(p.unit||'عدد')}">${esc(p.name)}</option>`).join('')}
+      </select>
+      <button type="button" class="danger ir-del" onclick="this.closest('.sale-row').remove();calcSaleTotal()">×</button>
+    </div>
+    <div class="ir-sub">
+      <input class="s-desc desc-inp" placeholder="شرح کالا">
+      <select class="unit-sel" onchange="updateRowUnitLabels(this.closest('.sale-row'))">
+        <option value="عدد">عدد</option>
+        <option value="کیلوگرم">کیلوگرم</option>
+      </select>
+    </div>
+    <div class="ir-sub">
+      <input class="s-qty qty-inp" type="number" step="0.01" value="1" placeholder="تعداد / وزن" oninput="calcSaleTotal()">
+      <input class="s-price price-inp" type="number" value="0" placeholder="فی واحد" oninput="calcSaleTotal()">
+    </div>`;
   document.getElementById('sItems').appendChild(div);
+  updateRowUnitLabels(div);
 }
 function onSaleProd(sel){
   const opt = sel.options[sel.selectedIndex];
   if(!opt.value) return;
   const row = sel.closest('.sale-row');
-  row.querySelector('.s-desc').value = opt.textContent;
-  row.querySelector('.s-price').value = opt.dataset.price;
+  row.querySelector('.desc-inp').value = opt.textContent;
+  row.querySelector('.price-inp').value = opt.dataset.price;
+  const unitSel = row.querySelector('.unit-sel');
+  if(opt.dataset.unit) unitSel.value = opt.dataset.unit;
+  updateRowUnitLabels(row);
   calcSaleTotal();
 }
 function calcSaleTotal(){
   let gross=0;
   document.querySelectorAll('.sale-row').forEach(r=>{
-    gross += num(r.querySelector('.s-qty').value) * num(r.querySelector('.s-price').value);
+    gross += num(r.querySelector('.qty-inp').value) * num(r.querySelector('.price-inp').value);
   });
   const disc = num(document.getElementById('sDisc')?.value || 0);
   const net = Math.max(gross - disc, 0);
-  const total = net + net * DB.settings.vatRate / 100;
+  const applyVat = document.getElementById('sApplyVat')?.checked !== false;
+  const total = applyVat ? net + net * DB.settings.vatRate / 100 : net;
   const el = document.getElementById('sTotal');
   if(el) el.textContent = fmt(total);
 }
 function saveSaleForm(){
   const items = [];
   document.querySelectorAll('.sale-row').forEach(r=>{
-    const pid = r.querySelector('.s-prod').value;
-    const qty = num(r.querySelector('.s-qty').value);
-    const price = num(r.querySelector('.s-price').value);
+    const pid = r.querySelector('.prod-sel').value;
+    const qty = num(r.querySelector('.qty-inp').value);
+    const price = num(r.querySelector('.price-inp').value);
+    const unit = r.querySelector('.unit-sel').value || 'عدد';
+    const desc = r.querySelector('.desc-inp').value || r.querySelector('.prod-sel').options[r.querySelector('.prod-sel').selectedIndex]?.textContent || '';
     if(!pid && !price) return;
-    items.push({productId:pid||null, description:r.querySelector('.s-desc').value, qty, price});
+    items.push({productId:pid||null, description:desc, unit, qty, price});
   });
   if(!items.length){ showAlert('حداقل یک قلم اضافه کنید'); return; }
   const payment = document.getElementById('sPay').value;
@@ -309,6 +373,8 @@ function saveSaleForm(){
     return;
   }
   const iso = parseJalaliInputToISO(document.getElementById('sDate').value) || todayISO();
+  const applyVat = document.getElementById('sApplyVat')?.checked !== false;
+  const cashAccount = document.getElementById('sCashAcc')?.value || 'cash';
   let checkInfo = null;
   if(payment === 'check'){
     const chNum = document.getElementById('sChkNum').value.trim();
@@ -326,10 +392,12 @@ function saveSaleForm(){
   }
   recordSale({
     date: iso, customerId, payment,
+    cashAccount: payment === 'cash' ? cashAccount : null,
+    applyVat,
     discount: num(document.getElementById('sDisc').value),
     items, checkInfo
   });
-  showAlert(payment === 'check' ? '✅ فروش ثبت شد و چک دریافتنی با مشخصات ثبت شد' : '✅ فروش ثبت شد و سند حسابداری ایجاد شد');
+  showAlert('✅ فروش ثبت شد و سند حسابداری ایجاد شد');
   render();
 }
 function delSale(id){
@@ -345,84 +413,136 @@ function pageBuy(){
   return `
   <div class="card">
     <h3>📦 ثبت خرید جدید</h3>
-    <div class="row">
-      <div><label>تاریخ (شمسی)</label><input id="bDate" value="${todayJalali()}" placeholder="۱۴۰۵/۰۳/۱۵"></div>
-      <div>
-        <label>تأمین‌کننده <button class="plus" onclick="addQuickParty('buy')" title="افزودن تأمین‌کننده جدید">+</button></label>
+    <div class="form-grid">
+      <div class="fg-item">
+        <label>تاریخ (شمسی)</label>
+        <input id="bDate" value="${todayJalali()}" placeholder="۱۴۰۵/۰۳/۱۵">
+      </div>
+      <div class="fg-item">
+        <label>تأمین‌کننده <button type="button" class="plus" onclick="addQuickParty('buy')" title="افزودن تأمین‌کننده جدید">+</button></label>
         <select id="bSup">
-          <option value="">— بدون تأمین‌کننده (خرید نقدی) —</option>
+          <option value="">— بدون تأمین‌کننده (نقدی) —</option>
           ${DB.suppliers.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}
         </select>
       </div>
-      <div><label>پرداخت</label><select id="bPay" onchange="toggleCheckFields('b')">
-        <option value="cash">نقدی</option><option value="credit">نسیه</option><option value="check">چک</option>
-      </select></div>
+      <div class="fg-item">
+        <label>پرداخت</label>
+        <select id="bPay" onchange="toggleCheckFields('b')">
+          <option value="cash">نقدی</option>
+          <option value="credit">نسیه</option>
+          <option value="check">چک</option>
+        </select>
+      </div>
+      <div class="fg-item" id="bCashAccWrap">
+        <label>محل پرداخت</label>
+        <select id="bCashAcc">
+          <option value="cash">صندوق</option>
+          <option value="bank">بانک</option>
+        </select>
+      </div>
     </div>
+
     <div id="bCheckFields" class="check-fields hidden">
-      <div class="row">
-        <div><label>شماره چک</label><input id="bChkNum" placeholder="مثلاً ۱۲۳۴۵۶"></div>
-        <div><label>شماره صیادی</label><input id="bChkSayad" placeholder="اختیاری"></div>
-        <div><label>بانک</label><input id="bChkBank" placeholder="مثلاً ملی"></div>
-        <div><label>تاریخ سررسید (شمسی)</label><input id="bChkDue" placeholder="۱۴۰۵/۰۴/۱۰"></div>
+      <div class="form-grid">
+        <div class="fg-item"><label>شماره چک</label><input id="bChkNum" placeholder="مثلاً ۱۲۳۴۵۶"></div>
+        <div class="fg-item"><label>شماره صیادی</label><input id="bChkSayad" placeholder="اختیاری"></div>
+        <div class="fg-item"><label>بانک</label><input id="bChkBank" placeholder="مثلاً ملی"></div>
+        <div class="fg-item"><label>تاریخ سررسید (شمسی)</label><input id="bChkDue" placeholder="۱۴۰۵/۰۴/۱۰"></div>
       </div>
       <div class="hint">برای یادآوری خودکار، تاریخ سررسید را وارد کنید.</div>
     </div>
-    <div style="margin-top:10px"><label>اقلام</label><div id="bItems"></div>
-    <button class="sm ghost" style="margin-top:6px" onclick="addBuyRow()">+ افزودن قلم</button></div>
-    <div style="margin-top:12px"><b>جمع کل (با ارزش افزوده ${DB.settings.vatRate}٪): <span id="bTotal">0</span> تومان</b></div>
+
+    <div class="vat-toggle-row">
+      <label style="margin:0;cursor:pointer">
+        <input type="checkbox" id="bApplyVat" checked onchange="calcBuyTotal()">
+        محاسبه ارزش افزوده (${DB.settings.vatRate}٪) برای این فاکتور
+      </label>
+    </div>
+
+    <div style="margin-top:10px">
+      <label>اقلام (برای کالاهای وزنی، واحد «کیلوگرم» را انتخاب کنید)</label>
+      <div id="bItems"></div>
+      <button type="button" class="sm ghost" style="margin-top:8px" onclick="addBuyRow()">+ افزودن قلم</button>
+    </div>
+
+    <div style="margin-top:12px"><b>جمع کل: <span id="bTotal">0</span> تومان</b></div>
     <button class="success" style="margin-top:10px;width:100%" onclick="saveBuyForm()">💾 ثبت خرید</button>
   </div>
+
   <div class="card"><h3>خریدهای اخیر</h3>
-    ${DB.purchases.slice().reverse().slice(0,15).map(p=>`
-      <div style="border-bottom:1px solid var(--border);padding:8px 0;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+    ${DB.purchases.slice().reverse().slice(0,15).map(p=>{
+      const payTxt = p.payment==='cash'
+        ? (p.cashAccount==='bank' ? 'نقدی (بانک)' : 'نقدی (صندوق)')
+        : (p.payment==='credit' ? 'نسیه' : 'چک');
+      const vatBadge = p.applyVat === false ? '<span class="badge bg-info">بدون مالیات</span>' : '';
+      return `<div style="border-bottom:1px solid var(--border);padding:10px 0;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
         <div style="flex:1;min-width:180px">
           <b>خرید ${esc(p.no||'—')}</b> — ${gregorianToJalali(p.date)} — ${esc(p.supplierId ? partyName('supplier', p.supplierId) : 'نقدی')} —
           <span class="num">${fmt(p.total)}</span> تومان
-          <span class="badge bg-${p.payment==='cash'?'success':'warning'}">${p.payment==='cash'?'نقدی':p.payment==='credit'?'نسیه':'چک'}</span>
+          <span class="badge bg-${p.payment==='cash'?'success':'warning'}">${payTxt}</span>
+          ${vatBadge}
         </div>
         <button class="sm ghost" onclick="openInvoiceModal('purchase','${p.id}')">🧾 فاکتور</button>
-      </div>`).join('') || '<p class="muted">هنوز خریدی ثبت نشده</p>'}
+      </div>`;
+    }).join('') || '<p class="muted">هنوز خریدی ثبت نشده</p>'}
   </div>`;
 }
 function addBuyRow(){
   const div = document.createElement('div');
   div.className = 'item-row buy-row';
   div.innerHTML = `
-    <select class="b-prod" onchange="onBuyProd(this)">
-      <option value="">— کالا —</option>
-      ${DB.products.map(p=>`<option value="${p.id}" data-cost="${p.cost}">${esc(p.name)}</option>`).join('')}
-    </select>
-    <input class="b-desc" placeholder="شرح">
-    <input class="b-qty" type="number" value="1" placeholder="تعداد" oninput="calcBuyTotal()" style="max-width:65px">
-    <input class="b-price" type="number" value="0" placeholder="فی" oninput="calcBuyTotal()" style="max-width:95px">
-    <button class="danger" onclick="this.parentElement.remove();calcBuyTotal()">×</button>`;
+    <div class="ir-main">
+      <select class="b-prod prod-sel" onchange="onBuyProd(this)">
+        <option value="">— انتخاب کالا —</option>
+        ${DB.products.map(p=>`<option value="${p.id}" data-cost="${p.cost}" data-unit="${esc(p.unit||'عدد')}">${esc(p.name)}</option>`).join('')}
+      </select>
+      <button type="button" class="danger ir-del" onclick="this.closest('.buy-row').remove();calcBuyTotal()">×</button>
+    </div>
+    <div class="ir-sub">
+      <input class="b-desc desc-inp" placeholder="شرح کالا">
+      <select class="unit-sel" onchange="updateRowUnitLabels(this.closest('.buy-row'))">
+        <option value="عدد">عدد</option>
+        <option value="کیلوگرم">کیلوگرم</option>
+      </select>
+    </div>
+    <div class="ir-sub">
+      <input class="b-qty qty-inp" type="number" step="0.01" value="1" placeholder="تعداد / وزن" oninput="calcBuyTotal()">
+      <input class="b-price price-inp" type="number" value="0" placeholder="فی واحد" oninput="calcBuyTotal()">
+    </div>`;
   document.getElementById('bItems').appendChild(div);
+  updateRowUnitLabels(div);
 }
 function onBuyProd(sel){
   const opt = sel.options[sel.selectedIndex];
   if(!opt.value) return;
   const row = sel.closest('.buy-row');
-  row.querySelector('.b-desc').value = opt.textContent;
-  row.querySelector('.b-price').value = opt.dataset.cost;
+  row.querySelector('.desc-inp').value = opt.textContent;
+  row.querySelector('.price-inp').value = opt.dataset.cost;
+  const unitSel = row.querySelector('.unit-sel');
+  if(opt.dataset.unit) unitSel.value = opt.dataset.unit;
+  updateRowUnitLabels(row);
   calcBuyTotal();
 }
 function calcBuyTotal(){
   let subtotal=0;
   document.querySelectorAll('.buy-row').forEach(r=>{
-    subtotal += num(r.querySelector('.b-qty').value) * num(r.querySelector('.b-price').value);
+    subtotal += num(r.querySelector('.qty-inp').value) * num(r.querySelector('.price-inp').value);
   });
-  const total = subtotal + subtotal * DB.settings.vatRate / 100;
+  const applyVat = document.getElementById('bApplyVat')?.checked !== false;
+  const total = applyVat ? subtotal + subtotal * DB.settings.vatRate / 100 : subtotal;
   const el = document.getElementById('bTotal');
   if(el) el.textContent = fmt(total);
 }
 function saveBuyForm(){
   const items = [];
   document.querySelectorAll('.buy-row').forEach(r=>{
-    const pid = r.querySelector('.b-prod').value;
-    const qty = num(r.querySelector('.b-qty').value);
-    const price = num(r.querySelector('.b-price').value);
+    const pid = r.querySelector('.prod-sel').value;
+    const qty = num(r.querySelector('.qty-inp').value);
+    const price = num(r.querySelector('.price-inp').value);
+    const unit = r.querySelector('.unit-sel').value || 'عدد';
+    const desc = r.querySelector('.desc-inp').value || r.querySelector('.prod-sel').options[r.querySelector('.prod-sel').selectedIndex]?.textContent || '';
     if(!pid && !price) return;
-    items.push({productId:pid||null, description:r.querySelector('.b-desc').value, qty, price});
+    items.push({productId:pid||null, description:desc, unit, qty, price});
   });
   if(!items.length){ showAlert('حداقل یک قلم اضافه کنید'); return; }
   const payment = document.getElementById('bPay').value;
@@ -432,6 +552,8 @@ function saveBuyForm(){
     return;
   }
   const iso = parseJalaliInputToISO(document.getElementById('bDate').value) || todayISO();
+  const applyVat = document.getElementById('bApplyVat')?.checked !== false;
+  const cashAccount = document.getElementById('bCashAcc')?.value || 'cash';
   let checkInfo = null;
   if(payment === 'check'){
     const chNum = document.getElementById('bChkNum').value.trim();
@@ -447,8 +569,13 @@ function saveBuyForm(){
       description: ''
     };
   }
-  recordPurchase({date: iso, supplierId, payment, items, checkInfo});
-  showAlert(payment === 'check' ? '✅ خرید ثبت شد و چک پرداختنی با مشخصات ثبت شد' : '✅ خرید ثبت شد');
+  recordPurchase({
+    date: iso, supplierId, payment,
+    cashAccount: payment === 'cash' ? cashAccount : null,
+    applyVat,
+    items, checkInfo
+  });
+  showAlert('✅ خرید ثبت شد');
   render();
 }
 
@@ -457,22 +584,28 @@ function pageAI(){
   return `
   <div class="card">
     <h3>🤖 دستیار هوشمند (Groq)</h3>
-    <div class="row">
-      <div><label>نوع عملیات</label><select id="aiType">
-        <option value="sale">فروش</option>
-        <option value="purchase">خرید</option>
-        <option value="check">ثبت چک (دریافتنی/پرداختنی)</option>
-        <option value="treasury">دریافت/پرداخت نقدی یا بانکی</option>
-      </select></div>
+    <div class="form-grid">
+      <div class="fg-item">
+        <label>نوع عملیات</label>
+        <select id="aiType">
+          <option value="sale">فروش</option>
+          <option value="purchase">خرید</option>
+          <option value="check">ثبت چک (دریافتنی/پرداختنی)</option>
+          <option value="treasury">دریافت/پرداخت نقدی یا بانکی</option>
+        </select>
+      </div>
     </div>
-    <textarea id="aiText" rows="4" style="margin-top:8px" placeholder="مثال‌ها:&#10;فروش چکی دیروز به علی رضایی: 5 عدد خودکار 2000 تومان، چک شماره 123456 صیادی 987654 بانک ملی سررسید هفته آینده&#10;چک دریافتنی شماره 987 بانک ملت مبلغ 500000 سررسید ۱۴۰۵/۰۴/۱۰ از علی رضایی&#10;دریافت نقدی از مشتری علی رضایی مبلغ 200000 بابت تسویه حساب"></textarea>
-    <button style="margin-top:6px" onclick="aiParse()">🔍 تحلیل و استخراج</button>
+    <textarea id="aiText" rows="4" style="margin-top:8px" placeholder="مثال‌ها:
+فروش چکی دیروز به علی رضایی: 5 عدد خودکار 2000 تومان، چک شماره 123456 صیادی 987654 بانک ملی سررسید هفته آینده
+فروش نقدی ۲.۵ کیلوگرم برنج ۸۰۰۰۰ تومان هر کیلو به مشتری رضایی
+چک دریافتنی شماره 987 بانک ملت مبلغ 500000 سررسید ۱۴۰۵/۰۴/۱۰ از علی رضایی"></textarea>
+    <button style="margin-top:8px" onclick="aiParse()">🔍 تحلیل و استخراج</button>
     <div id="aiOut"></div>
   </div>
   <div class="card">
     <h3>💬 پرسش از AI</h3>
-    <textarea id="aiQ" rows="2" placeholder="مثال: حساب علی رضایی چقدر است؟ / فاکتورهای نسیه باز کدامند؟ / سود این ماه چقدر بود؟ / چک‌های نزدیک سررسید؟"></textarea>
-    <button class="success" style="margin-top:6px" onclick="aiAsk()">📤 بپرس</button>
+    <textarea id="aiQ" rows="3" placeholder="مثال: حساب علی رضایی چقدر است؟ / فاکتورهای نسیه باز کدامند؟ / سود این ماه چقدر بود؟"></textarea>
+    <button class="success" style="margin-top:8px" onclick="aiAsk()">📤 بپرس</button>
     <div id="aiAnswer"></div>
   </div>
   <div class="card">
@@ -507,18 +640,29 @@ function pageMore(){
 function pageProducts(){
   return `
   <div class="card"><h3>📋 کالاها</h3>
-    <div class="row">
-      <input id="pName" placeholder="نام کالا">
-      <input id="pPrice" type="number" placeholder="قیمت فروش">
-      <input id="pCost" type="number" placeholder="بهای تمام شده">
-      <input id="pStock" type="number" placeholder="موجودی" value="0">
+    <div class="form-grid">
+      <div class="fg-item"><label>نام کالا</label><input id="pName" placeholder="نام کالا"></div>
+      <div class="fg-item"><label>واحد</label>
+        <select id="pUnit">
+          <option value="عدد">عدد</option>
+          <option value="کیلوگرم">کیلوگرم (وزن / فی هر کیلو)</option>
+        </select>
+      </div>
+      <div class="fg-item"><label>قیمت فروش</label><input id="pPrice" type="number" placeholder="هر واحد/کیلو"></div>
+      <div class="fg-item"><label>بهای تمام شده</label><input id="pCost" type="number" placeholder="بهای تمام شده"></div>
+      <div class="fg-item"><label>موجودی</label><input id="pStock" type="number" placeholder="موجودی" value="0"></div>
     </div>
-    <button class="success" style="margin-top:8px" onclick="addProduct()">+ افزودن</button>
+    <button class="success" style="margin-top:10px" onclick="addProduct()">+ افزودن</button>
   </div>
   <div class="card">
     ${DB.products.map(p=>`
-      <div style="border-bottom:1px solid var(--border);padding:8px 0;display:flex;justify-content:space-between;gap:8px">
-        <div><b>${esc(p.name)}</b> — قیمت: <span class="num">${fmt(p.price)}</span> | بهای تمام شده: <span class="num">${fmt(p.cost)}</span> | موجودی: <b>${fmt(p.stock||0)}</b></div>
+      <div style="border-bottom:1px solid var(--border);padding:9px 0;display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap">
+        <div>
+          <b>${esc(p.name)}</b> <span class="badge bg-info">${esc(p.unit||'عدد')}</span> —
+          قیمت: <span class="num">${fmt(p.price)}</span> |
+          بهای تمام شده: <span class="num">${fmt(p.cost)}</span> |
+          موجودی: <b>${fmt(p.stock||0)}</b> ${esc(p.unit==='کیلوگرم'?'kg':'')}
+        </div>
         <button class="sm danger" onclick="delProduct('${p.id}')">حذف</button>
       </div>`).join('') || '<p class="muted">کالایی نیست</p>'}
   </div>`;
@@ -528,6 +672,7 @@ function addProduct(){
   if(!name) return;
   DB.products.push({
     id:uid(), name,
+    unit: document.getElementById('pUnit').value || 'عدد',
     price:num(document.getElementById('pPrice').value),
     cost:num(document.getElementById('pCost').value),
     stock:num(document.getElementById('pStock').value)
@@ -545,9 +690,9 @@ function delProduct(id){
 function pageCustomers(){
   return `
   <div class="card"><h3>👥 مشتریان</h3>
-    <div class="row">
-      <input id="cName" placeholder="نام مشتری">
-      <input id="cPhone" placeholder="تلفن">
+    <div class="form-grid">
+      <div class="fg-item"><label>نام مشتری</label><input id="cName" placeholder="نام مشتری"></div>
+      <div class="fg-item"><label>تلفن</label><input id="cPhone" placeholder="تلفن"></div>
     </div>
     <button class="success" style="margin-top:8px" onclick="addCustomer()">+ افزودن</button>
   </div>
@@ -583,9 +728,9 @@ function delCustomer(id){
 function pageSuppliers(){
   return `
   <div class="card"><h3>🏭 تأمین‌کنندگان</h3>
-    <div class="row">
-      <input id="supName" placeholder="نام تأمین‌کننده">
-      <input id="supPhone" placeholder="تلفن">
+    <div class="form-grid">
+      <div class="fg-item"><label>نام تأمین‌کننده</label><input id="supName" placeholder="نام تأمین‌کننده"></div>
+      <div class="fg-item"><label>تلفن</label><input id="supPhone" placeholder="تلفن"></div>
     </div>
     <button class="success" style="margin-top:8px" onclick="addSupplier()">+ افزودن</button>
   </div>
@@ -631,21 +776,21 @@ function pageChecks(){
   return `
   ${dueChecksBannerHtml()}
   <div class="card"><h3>💳 ثبت چک جدید</h3>
-    <div class="row">
-      <div><label>نوع</label><select id="chType"><option value="receivable">دریافتنی</option><option value="payable">پرداختنی</option></select></div>
-      <div><label>شماره چک</label><input id="chNum" placeholder="۱۲۳۴۵۶"></div>
-      <div><label>شماره صیادی</label><input id="chSayad" placeholder="اختیاری"></div>
-      <div><label>بانک</label><input id="chBank" placeholder="مثلاً ملی"></div>
-      <div><label>مبلغ (تومان)</label><input id="chAmt" type="number" min="0"></div>
-      <div><label>تاریخ سررسید (شمسی)</label><input id="chDue" placeholder="۱۴۰۵/۰۴/۱۰"></div>
-      <div><label>طرف حساب</label><select id="chParty">
+    <div class="form-grid">
+      <div class="fg-item"><label>نوع</label><select id="chType"><option value="receivable">دریافتنی</option><option value="payable">پرداختنی</option></select></div>
+      <div class="fg-item"><label>شماره چک</label><input id="chNum" placeholder="۱۲۳۴۵۶"></div>
+      <div class="fg-item"><label>شماره صیادی</label><input id="chSayad" placeholder="اختیاری"></div>
+      <div class="fg-item"><label>بانک</label><input id="chBank" placeholder="مثلاً ملی"></div>
+      <div class="fg-item"><label>مبلغ (تومان)</label><input id="chAmt" type="number" min="0"></div>
+      <div class="fg-item"><label>تاریخ سررسید (شمسی)</label><input id="chDue" placeholder="۱۴۰۵/۰۴/۱۰"></div>
+      <div class="fg-item"><label>طرف حساب</label><select id="chParty">
         <option value="">— بدون طرف (سایر) —</option>
         ${DB.customers.map(c=>`<option value="c:${c.id}">${esc(c.name)}</option>`).join('')}
         ${DB.suppliers.map(s=>`<option value="s:${s.id}">${esc(s.name)}</option>`).join('')}
       </select></div>
+      <div class="fg-item"><label>توضیح</label><input id="chDesc" placeholder="اختیاری"></div>
     </div>
-    <div style="margin-top:8px"><label>توضیح</label><input id="chDesc" placeholder="اختیاری"></div>
-    <div style="margin-top:8px"><label style="margin:0"><input type="checkbox" id="chAlloc" checked> در صورت انتخاب مشتری، به فاکتورهای نسیه باز او تخصیص داده شود (قدیمی‌ترین اول)</label></div>
+    <div style="margin-top:10px"><label style="margin:0;cursor:pointer"><input type="checkbox" id="chAlloc" checked> در صورت انتخاب مشتری، به فاکتورهای نسیه باز او تخصیص داده شود (قدیمی‌ترین اول)</label></div>
     <button class="success" style="margin-top:10px;width:100%" onclick="saveCheckForm()">💾 ثبت چک</button>
   </div>
   <div class="card"><h3>لیست چک‌ها</h3>
@@ -725,33 +870,33 @@ function pageTreasury(){
   </div>
   <div class="card" style="margin-top:12px">
     <h3>💵 دریافت / پرداخت / انتقال</h3>
-    <div class="row">
-      <div><label>نوع عملیات</label><select id="trMode" onchange="onTreasuryModeChange()">
+    <div class="form-grid">
+      <div class="fg-item"><label>نوع عملیات</label><select id="trMode" onchange="onTreasuryModeChange()">
         <option value="in">دریافت (ورود پول)</option>
         <option value="out">پرداخت (خروج پول)</option>
         <option value="transfer">انتقال بین صندوق و بانک</option>
       </select></div>
-      <div><label>تاریخ (شمسی)</label><input id="trDate" value="${todayJalali()}"></div>
-      <div><label>مبلغ (تومان)</label><input id="trAmt" type="number" min="0"></div>
+      <div class="fg-item"><label>تاریخ (شمسی)</label><input id="trDate" value="${todayJalali()}"></div>
+      <div class="fg-item"><label>مبلغ (تومان)</label><input id="trAmt" type="number" min="0"></div>
     </div>
-    <div id="trNormalFields" style="margin-top:8px">
-      <div class="row">
-        <div><label>محل</label><select id="trAccount"><option value="cash">صندوق</option><option value="bank">بانک</option></select></div>
-        <div><label>بابت</label><select id="trPartyType" onchange="onTreasuryPartyTypeChange()">
+    <div id="trNormalFields" style="margin-top:10px">
+      <div class="form-grid">
+        <div class="fg-item"><label>محل</label><select id="trAccount"><option value="cash">صندوق</option><option value="bank">بانک</option></select></div>
+        <div class="fg-item"><label>بابت</label><select id="trPartyType" onchange="onTreasuryPartyTypeChange()">
           <option value="other">سایر</option>
           <option value="customer">مشتری</option>
           <option value="supplier">تأمین‌کننده</option>
         </select></div>
-        <div id="trPartyWrap" class="hidden"><label>طرف حساب</label><select id="trParty"></select></div>
+        <div class="fg-item hidden" id="trPartyWrap"><label>طرف حساب</label><select id="trParty"></select></div>
       </div>
       <div id="trAllocWrap" class="hidden" style="margin-top:8px">
-        <label style="margin:0"><input type="checkbox" id="trAlloc" checked> تخصیص این دریافت به فاکتورهای نسیه باز مشتری (قدیمی‌ترین اول)</label>
+        <label style="margin:0;cursor:pointer"><input type="checkbox" id="trAlloc" checked> تخصیص این دریافت به فاکتورهای نسیه باز مشتری (قدیمی‌ترین اول)</label>
       </div>
     </div>
-    <div id="trTransferFields" class="hidden" style="margin-top:8px">
-      <div class="row">
-        <div><label>از</label><select id="trFrom"><option value="cash">صندوق</option><option value="bank">بانک</option></select></div>
-        <div><label>به</label><select id="trTo"><option value="cash">صندوق</option><option value="bank">بانک</option></select></div>
+    <div id="trTransferFields" class="hidden" style="margin-top:10px">
+      <div class="form-grid">
+        <div class="fg-item"><label>از</label><select id="trFrom"><option value="cash">صندوق</option><option value="bank">بانک</option></select></div>
+        <div class="fg-item"><label>به</label><select id="trTo"><option value="cash">صندوق</option><option value="bank">بانک</option></select></div>
       </div>
     </div>
     <div style="margin-top:8px"><label>توضیح</label><input id="trDesc" placeholder="اختیاری"></div>
@@ -899,11 +1044,11 @@ function pageReports(){
   return `
   <div class="card">
     <h3>📈 گزارش‌ها و سود و زیان</h3>
-    <div class="row">
-      <div><label>از تاریخ (شمسی)</label><input id="repFrom" placeholder="۱۴۰۵/۰۱/۰۱"></div>
-      <div><label>تا تاریخ (شمسی)</label><input id="repTo" placeholder="${todayJalali()}"></div>
+    <div class="form-grid">
+      <div class="fg-item"><label>از تاریخ (شمسی)</label><input id="repFrom" placeholder="۱۴۰۵/۰۱/۰۱"></div>
+      <div class="fg-item"><label>تا تاریخ (شمسی)</label><input id="repTo" placeholder="${todayJalali()}"></div>
     </div>
-    <div class="quick-actions" style="margin-top:8px">
+    <div class="quick-actions" style="margin-top:10px">
       <button class="ghost" onclick="setReportPreset('today')">امروز</button>
       <button class="ghost" onclick="setReportPreset('7days')">۷ روز اخیر</button>
       <button class="ghost" onclick="setReportPreset('thisMonth')">این ماه</button>
@@ -924,7 +1069,7 @@ function pageReports(){
       <button class="ghost" onclick="exportJournalCSV()">دفتر روزنامه</button>
       <button class="ghost" onclick="exportOpenInvoicesCSV()">فاکتورهای نسیه باز</button>
     </div>
-    <div class="hint">خروجی‌ها با کدگذاری UTF-8 و مناسب اکسل هستند؛ در موبایل امکان اشتراک‌گذاری فایل هم فراهم است.</div>
+    <div class="hint">خروجی‌ها با کدگذاری UTF-8 و مناسب اکسل هستند.</div>
   </div>`;
 }
 function setReportPreset(preset){
@@ -988,13 +1133,14 @@ function renderReports(){
 
     <div class="card" style="background:var(--card-2)">
       <h3>🏆 پرفروش‌ترین کالاها</h3>
-      <table><thead><tr><th>کالا</th><th>تعداد</th><th>فروش</th><th>سود تقریبی</th></tr></thead><tbody>
+      <table><thead><tr><th>کالا</th><th>واحد</th><th>مقدار</th><th>فروش</th><th>سود تقریبی</th></tr></thead><tbody>
         ${rep.topProducts.map(p=>`<tr>
           <td>${esc(p.name)}</td>
+          <td>${esc(p.unit||'عدد')}</td>
           <td class="num">${fmt(p.qty)}</td>
           <td class="num">${fmt(p.revenue)}</td>
           <td class="num">${fmt(p.revenue - p.cost)}</td>
-        </tr>`).join('') || '<tr><td colspan="4" class="muted">فروشی در این بازه نیست</td></tr>'}
+        </tr>`).join('') || '<tr><td colspan="5" class="muted">فروشی در این بازه نیست</td></tr>'}
       </tbody></table>
     </div>
 
@@ -1020,7 +1166,7 @@ function reportHtml(rep){
       <div><h2>${esc(DB.settings.storeName||'فروشگاه ودودیان')}</h2></div>
       <div style="text-align:left"><div style="font-weight:800;color:#1d4ed8">گزارش سود و زیان و فروش</div><div>${esc(rangeLabel)}</div></div>
     </div>
-    <table><tbody>
+    <table><colgroup><col style="width:60%"><col style="width:40%"></colgroup><tbody>
       <tr><th>فروش خالص</th><td class="num">${fmt(rep.salesNet)}</td></tr>
       <tr><th>بهای تمام شده</th><td class="num">${fmt(rep.cogs)}</td></tr>
       <tr><th>سود ناخالص</th><td class="num">${fmt(rep.grossProfit)}</td></tr>
@@ -1029,18 +1175,20 @@ function reportHtml(rep){
       <tr><th>سود خالص</th><td class="num"><b>${fmt(rep.netProfit)}</b></td></tr>
     </tbody></table>
     <h4 style="margin:12px 0 4px">فروش به تفکیک پرداخت</h4>
-    <table><tbody>
+    <table><colgroup><col style="width:60%"><col style="width:40%"></colgroup><tbody>
       <tr><th>نقدی</th><td class="num">${fmt(rep.salesByPay.cash)}</td></tr>
       <tr><th>نسیه</th><td class="num">${fmt(rep.salesByPay.credit)}</td></tr>
       <tr><th>چک</th><td class="num">${fmt(rep.salesByPay.check)}</td></tr>
       <tr><th>جمع خرید</th><td class="num">${fmt(rep.purchaseTotal)}</td></tr>
     </tbody></table>
     <h4 style="margin:12px 0 4px">پرفروش‌ترین کالاها</h4>
-    <table><thead><tr><th>کالا</th><th>تعداد</th><th>فروش</th></tr></thead><tbody>
-      ${rep.topProducts.map(p=>`<tr><td>${esc(p.name)}</td><td class="num">${fmt(p.qty)}</td><td class="num">${fmt(p.revenue)}</td></tr>`).join('') || '<tr><td colspan="3">—</td></tr>'}
+    <table><colgroup><col style="width:40%"><col style="width:15%"><col style="width:15%"><col style="width:30%"></colgroup>
+    <thead><tr><th>کالا</th><th>واحد</th><th>مقدار</th><th>فروش</th></tr></thead><tbody>
+      ${rep.topProducts.map(p=>`<tr><td>${esc(p.name)}</td><td>${esc(p.unit||'عدد')}</td><td class="num">${fmt(p.qty)}</td><td class="num">${fmt(p.revenue)}</td></tr>`).join('') || '<tr><td colspan="4">—</td></tr>'}
     </tbody></table>
     <h4 style="margin:12px 0 4px">فاکتورهای نسیه باز</h4>
-    <table><thead><tr><th>تاریخ</th><th>فاکتور</th><th>مشتری</th><th>باقی‌مانده</th></tr></thead><tbody>
+    <table><colgroup><col style="width:22%"><col style="width:18%"><col style="width:32%"><col style="width:28%"></colgroup>
+    <thead><tr><th>تاریخ</th><th>فاکتور</th><th>مشتری</th><th>باقی‌مانده</th></tr></thead><tbody>
       ${rep.openInvoices.map(o=>`<tr>
         <td>${gregorianToJalali(o.sale.date)}</td>
         <td>${esc(o.sale.no||'—')}</td>
@@ -1083,9 +1231,17 @@ function pageLedger(){
   const tb = trialBalance();
   return `
   <div class="card"><h3>📚 دفتر کل</h3>
-    <table><thead><tr><th>کد</th><th>نام حساب</th><th>بدهکار</th><th>بستانکار</th></tr></thead><tbody>
-    ${tb.rows.map(r=>`<tr><td>${r.code}</td><td>${r.name}</td><td class="num">${r.dr?fmt(r.dr):''}</td><td class="num">${r.cr?fmt(r.cr):''}</td></tr>`).join('')}
-    </tbody></table>
+    <table>
+      <thead><tr><th>کد</th><th>نام حساب</th><th>بدهکار</th><th>بستانکار</th></tr></thead>
+      <tbody>
+      ${tb.rows.map(r=>`<tr>
+        <td class="num">${r.code}</td>
+        <td>${r.name}</td>
+        <td class="num">${r.dr?fmt(r.dr):''}</td>
+        <td class="num">${r.cr?fmt(r.cr):''}</td>
+      </tr>`).join('')}
+      </tbody>
+    </table>
   </div>`;
 }
 function pageTrial(){
@@ -1093,9 +1249,17 @@ function pageTrial(){
   const ok = Math.abs(tb.totalDr - tb.totalCr) < 0.01;
   return `
   <div class="card"><h3>⚖️ تراز آزمایشی</h3>
-    <table><thead><tr><th>حساب</th><th>بدهکار</th><th>بستانکار</th></tr></thead><tbody>
-    ${tb.rows.filter(r=>r.dr||r.cr).map(r=>`<tr><td>${r.name}</td><td class="num">${r.dr?fmt(r.dr):''}</td><td class="num">${r.cr?fmt(r.cr):''}</td></tr>`).join('')}
-    </tbody><tfoot><tr style="font-weight:700"><td>جمع کل</td><td class="num">${fmt(tb.totalDr)}</td><td class="num">${fmt(tb.totalCr)}</td></tr></tfoot></table>
+    <table>
+      <thead><tr><th>حساب</th><th>بدهکار</th><th>بستانکار</th></tr></thead>
+      <tbody>
+      ${tb.rows.filter(r=>r.dr||r.cr).map(r=>`<tr>
+        <td>${r.name}</td>
+        <td class="num">${r.dr?fmt(r.dr):''}</td>
+        <td class="num">${r.cr?fmt(r.cr):''}</td>
+      </tr>`).join('')}
+      </tbody>
+      <tfoot><tr style="font-weight:700"><td>جمع کل</td><td class="num">${fmt(tb.totalDr)}</td><td class="num">${fmt(tb.totalCr)}</td></tr></tfoot>
+    </table>
     ${ok ? '<div class="ai-success">✅ حساب‌ها تراز است</div>' : '<div class="ai-error">❌ عدم تراز: '+fmt(tb.totalDr-tb.totalCr)+'</div>'}
   </div>`;
 }
@@ -1116,17 +1280,17 @@ function pageSettings(){
   <div class="card"><h3>⚙️ تنظیمات فروشگاه</h3>
     <label>نام فروشگاه (در عنوان بالا و فاکتورها)</label>
     <input id="setStoreName" value="${esc(DB.settings.storeName||'فروشگاه ودودیان')}">
-    <div class="row" style="margin-top:8px">
-      <div><label>تلفن فروشگاه (اختیاری)</label><input id="setStorePhone" value="${esc(DB.settings.storePhone||'')}"></div>
-      <div><label>آدرس فروشگاه (اختیاری)</label><input id="setStoreAddress" value="${esc(DB.settings.storeAddress||'')}"></div>
+    <div class="form-grid" style="margin-top:8px">
+      <div class="fg-item"><label>تلفن فروشگاه (اختیاری)</label><input id="setStorePhone" value="${esc(DB.settings.storePhone||'')}"></div>
+      <div class="fg-item"><label>آدرس فروشگاه (اختیاری)</label><input id="setStoreAddress" value="${esc(DB.settings.storeAddress||'')}"></div>
     </div>
-    <label style="margin-top:10px;margin-bottom:0"><input type="checkbox" id="setWatermark" ${DB.settings.showWatermark?'checked':''}> نمایش لوگوی پس‌زمینه (واترمارک)</label>
-    <label style="margin-top:8px;margin-bottom:0"><input type="checkbox" id="setStamp" ${DB.settings.showStampSignature?'checked':''}> نمایش مهر و امضا در پایین فاکتورها</label>
-    <div class="hint">تصاویر لازم در ریشهٔ مخزن: <b>logo.png</b> (لوگوی پس‌زمینه)، <b>stamp.png</b> (مهر)، <b>signature.png</b> (امضا). اگر خواستی مهر/امضا نمایش داده نشود، تیک بالا را بردار یا در خود فاکتور تیک «نمایش مهر و امضا» را بردار.</div>
+    <label style="margin-top:10px;margin-bottom:0"><input type="checkbox" id="setInvoiceLogo" ${DB.settings.showInvoiceLogo!==false?'checked':''}> نمایش لوگوی پس‌زمینه در فاکتورها</label>
+    <label style="margin-top:8px;margin-bottom:0"><input type="checkbox" id="setStamp" ${DB.settings.showStampSignature!==false?'checked':''}> نمایش مهر و امضا در پایین فاکتورها</label>
+    <div class="hint">تصاویر لازم در ریشهٔ مخزن: <b>logo.png</b> (لوگوی پس‌زمینه فاکتور)، <b>stamp.png</b> (مهر)، <b>signature.png</b> (امضا).</div>
   </div>
 
   <div class="card"><h3>💵 مالیات و هوش مصنوعی</h3>
-    <label>نرخ ارزش افزوده (٪)</label>
+    <label>نرخ ارزش افزوده پیش‌فرض (٪)</label>
     <input id="setVat" type="number" value="${DB.settings.vatRate}">
     <label style="margin-top:10px">کلید Groq API (از console.groq.com/keys)</label>
     <input id="setKey" type="password" value="${esc(DB.settings.groqKey || '')}" placeholder="gsk_...">
@@ -1138,11 +1302,11 @@ function pageSettings(){
     <button class="success" style="margin-top:12px;width:100%" onclick="saveSettings()">💾 ذخیره تنظیمات</button>
     <button class="ghost" style="margin-top:8px;width:100%" onclick="testGroq()">🔌 تست اتصال و دریافت مدل‌های واقعی</button>
     <div id="testOut" style="margin-top:8px"></div>
-    <div class="hint" style="margin-top:10px">هوش مصنوعی به همهٔ بخش‌ها دسترسی دارد: مشتری‌ها، تأمین‌کنندگان، کالاها، چک‌ها (شامل صیادی)، صندوق، بانک، فاکتورهای نسیه باز، گزارش سود و زیان، برگشت‌ها، تراز و اسناد؛ و می‌تواند فروش/خرید/چک/دریافت و پرداخت را با متن فارسی ثبت کند.</div>
+    <div class="hint" style="margin-top:10px">هوش مصنوعی به همهٔ بخش‌ها دسترسی دارد: مشتری‌ها، تأمین‌کنندگان، کالاها، چک‌ها (شامل صیادی)، صندوق، بانک، فاکتورهای نسیه باز، گزارش سود و زیان، برگشت‌ها، تراز و اسناد.</div>
   </div>
 
   <div class="card"><h3>🔔 یادآوری چک‌ها</h3>
-    <p class="hint">چک‌های یک روز قبل و روز سررسید (و چک‌های معوق) به‌صورت خودکار در داشبورد و هنگام باز کردن برنامه یادآوری می‌شوند. برای اعلان مرورگر دکمه زیر را بزنید.</p>
+    <p class="hint">چک‌های یک روز قبل و روز سررسید (و چک‌های معوق) به‌صورت خودکار در داشبورد و هنگام باز کردن برنامه یادآوری می‌شوند.</p>
     <button class="ghost" style="margin-top:8px" onclick="enableNotifications()">فعال‌سازی اعلان مرورگر</button>
     <div class="hint" style="margin-top:6px">وضعیت اعلان: ${notifyStatus}</div>
   </div>
@@ -1161,7 +1325,7 @@ function saveSettings(){
   DB.settings.storeName = document.getElementById('setStoreName').value.trim() || 'فروشگاه ودودیان';
   DB.settings.storePhone = document.getElementById('setStorePhone').value.trim();
   DB.settings.storeAddress = document.getElementById('setStoreAddress').value.trim();
-  DB.settings.showWatermark = document.getElementById('setWatermark').checked;
+  DB.settings.showInvoiceLogo = document.getElementById('setInvoiceLogo').checked;
   DB.settings.showStampSignature = document.getElementById('setStamp').checked;
   save();
   applySettingsUI();
@@ -1344,16 +1508,23 @@ function stampFooterHtml(show){
     <div class="img-wrap" style="align-self:flex-end">امضای مشتری:<br><br>...........................</div>
   </div>`;
 }
-function buildSaleInvoiceHtml(sale, showStamp){
+function buildSaleInvoiceHtml(sale, showStamp, showLogo){
+  if(showLogo === undefined) showLogo = DB.settings.showInvoiceLogo !== false;
   const cust = sale.customerId ? DB.customers.find(c=>c.id===sale.customerId) : null;
-  const payTxt = sale.payment==='cash'?'نقدی':sale.payment==='credit'?'نسیه':'چک';
-  const itemsRows = (sale.items||[]).map((it,i)=>`<tr>
-    <td>${i+1}</td>
-    <td>${esc(it.description||'')}</td>
-    <td class="num">${fmt(it.qty)}</td>
-    <td class="num">${fmt(it.price)}</td>
-    <td class="num">${fmt((it.qty||0)*(it.price||0))}</td>
-  </tr>`).join('');
+  const payTxt = sale.payment==='cash'
+    ? (sale.cashAccount==='bank' ? 'نقدی (بانک)' : 'نقدی (صندوق)')
+    : (sale.payment==='credit' ? 'نسیه' : 'چک');
+  const itemsRows = (sale.items||[]).map((it,i)=>{
+    const unit = it.unit || 'عدد';
+    return `<tr>
+      <td>${i+1}</td>
+      <td style="text-align:right !important">${esc(it.description||'')}</td>
+      <td>${esc(unit)}</td>
+      <td class="num">${fmt(it.qty)}${unit==='کیلوگرم'?' kg':''}</td>
+      <td class="num">${fmt(it.price)}</td>
+      <td class="num">${fmt((it.qty||0)*(it.price||0))}</td>
+    </tr>`;
+  }).join('');
   const gross = sale.gross != null ? sale.gross : (sale.items||[]).reduce((a,it)=>a+(it.qty||0)*(it.price||0),0);
   const discount = sale.discount||0;
   const net = sale.subtotal != null ? sale.subtotal : Math.max(gross-discount,0);
@@ -1373,40 +1544,69 @@ function buildSaleInvoiceHtml(sale, showStamp){
     payDetails = `<div class="invoice-note">وضعیت نسیه: ${rem<=0.01?'<b style="color:#166534">تسویه شده</b>':`باقی‌مانده <b>${fmt(rem)}</b> تومان`}${ret>0?` | برگشتی: ${fmt(ret)}`:''}${alloc>0?` | پرداختی: ${fmt(alloc)}`:''}</div>`;
   }
 
-  return `<div class="invoice-box">
+  const vatRow = (sale.applyVat === false || vat === 0)
+    ? `<tr><th>ارزش افزوده</th><td class="num">معاف / غیرفعال</td></tr>`
+    : `<tr><th>ارزش افزوده (${rate}٪)</th><td class="num">${fmt(vat)}</td></tr>`;
+
+  return `<div class="invoice-box ${showLogo?'':'no-logo'}">
     ${invoiceHeaderHtml('فاکتور فروش', sale.no||'—', sale.date)}
-    <div class="row" style="margin-bottom:6px">
+    <div class="invoice-meta">
       <div><b>مشتری:</b> ${esc(cust?cust.name:'مشتری نقدی')}</div>
-      <div>${cust && cust.phone ? `<b>تلفن:</b> ${esc(cust.phone)}` : ''}</div>
+      ${cust && cust.phone ? `<div><b>تلفن:</b> ${esc(cust.phone)}</div>` : ''}
       <div><b>نوع پرداخت:</b> ${payTxt}</div>
     </div>
     <table>
-      <thead><tr><th>#</th><th>شرح کالا</th><th>تعداد</th><th>فی (تومان)</th><th>جمع (تومان)</th></tr></thead>
-      <tbody>${itemsRows || '<tr><td colspan="5">—</td></tr>'}</tbody>
+      <colgroup>
+        <col style="width:7%">
+        <col style="width:35%">
+        <col style="width:12%">
+        <col style="width:15%">
+        <col style="width:15%">
+        <col style="width:16%">
+      </colgroup>
+      <thead><tr>
+        <th>#</th>
+        <th>شرح کالا</th>
+        <th>واحد</th>
+        <th>وزن / تعداد</th>
+        <th>فی (هر واحد/کیلو)</th>
+        <th>جمع (تومان)</th>
+      </tr></thead>
+      <tbody>${itemsRows || '<tr><td colspan="6">—</td></tr>'}</tbody>
     </table>
     <div class="invoice-totals">
-      <table><tbody>
-        <tr><th>جمع کالاها</th><td class="num">${fmt(gross)}</td></tr>
-        ${discount?`<tr><th>تخفیف</th><td class="num">${fmt(discount)}</td></tr>`:''}
-        <tr><th>فروش خالص</th><td class="num">${fmt(net)}</td></tr>
-        <tr><th>ارزش افزوده (${rate}٪)</th><td class="num">${fmt(vat)}</td></tr>
-        <tr><th>مبلغ کل</th><td class="num"><b>${fmt(total)}</b></td></tr>
-      </tbody></table>
+      <table>
+        <colgroup><col style="width:58%"><col style="width:42%"></colgroup>
+        <tbody>
+          <tr><th>جمع کالاها</th><td class="num">${fmt(gross)}</td></tr>
+          ${discount?`<tr><th>تخفیف</th><td class="num">${fmt(discount)}</td></tr>`:''}
+          <tr><th>فروش خالص</th><td class="num">${fmt(net)}</td></tr>
+          ${vatRow}
+          <tr><th>مبلغ کل</th><td class="num"><b>${fmt(total)}</b></td></tr>
+        </tbody>
+      </table>
     </div>
     ${payDetails}
     ${stampFooterHtml(showStamp)}
   </div>`;
 }
-function buildPurchaseInvoiceHtml(pur, showStamp){
+function buildPurchaseInvoiceHtml(pur, showStamp, showLogo){
+  if(showLogo === undefined) showLogo = DB.settings.showInvoiceLogo !== false;
   const sup = pur.supplierId ? DB.suppliers.find(s=>s.id===pur.supplierId) : null;
-  const payTxt = pur.payment==='cash'?'نقدی':pur.payment==='credit'?'نسیه':'چک';
-  const itemsRows = (pur.items||[]).map((it,i)=>`<tr>
-    <td>${i+1}</td>
-    <td>${esc(it.description||'')}</td>
-    <td class="num">${fmt(it.qty)}</td>
-    <td class="num">${fmt(it.price)}</td>
-    <td class="num">${fmt((it.qty||0)*(it.price||0))}</td>
-  </tr>`).join('');
+  const payTxt = pur.payment==='cash'
+    ? (pur.cashAccount==='bank' ? 'نقدی (بانک)' : 'نقدی (صندوق)')
+    : (pur.payment==='credit' ? 'نسیه' : 'چک');
+  const itemsRows = (pur.items||[]).map((it,i)=>{
+    const unit = it.unit || 'عدد';
+    return `<tr>
+      <td>${i+1}</td>
+      <td style="text-align:right !important">${esc(it.description||'')}</td>
+      <td>${esc(unit)}</td>
+      <td class="num">${fmt(it.qty)}${unit==='کیلوگرم'?' kg':''}</td>
+      <td class="num">${fmt(it.price)}</td>
+      <td class="num">${fmt((it.qty||0)*(it.price||0))}</td>
+    </tr>`;
+  }).join('');
   const subtotal = pur.subtotal || (pur.items||[]).reduce((a,it)=>a+(it.qty||0)*(it.price||0),0);
   const vat = pur.vat||0;
   const total = pur.total||0;
@@ -1423,23 +1623,45 @@ function buildPurchaseInvoiceHtml(pur, showStamp){
     payDetails += `<div class="invoice-note">برگشتی از این خرید: <b>${fmt(retTotal)}</b> تومان</div>`;
   }
 
-  return `<div class="invoice-box">
+  const vatRow = (pur.applyVat === false || vat === 0)
+    ? `<tr><th>ارزش افزوده</th><td class="num">معاف / غیرفعال</td></tr>`
+    : `<tr><th>ارزش افزوده (${rate}٪)</th><td class="num">${fmt(vat)}</td></tr>`;
+
+  return `<div class="invoice-box ${showLogo?'':'no-logo'}">
     ${invoiceHeaderHtml('فاکتور خرید', pur.no||'—', pur.date)}
-    <div class="row" style="margin-bottom:6px">
+    <div class="invoice-meta">
       <div><b>تأمین‌کننده:</b> ${esc(sup?sup.name:'خرید نقدی')}</div>
-      <div>${sup && sup.phone ? `<b>تلفن:</b> ${esc(sup.phone)}` : ''}</div>
+      ${sup && sup.phone ? `<div><b>تلفن:</b> ${esc(sup.phone)}</div>` : ''}
       <div><b>نوع پرداخت:</b> ${payTxt}</div>
     </div>
     <table>
-      <thead><tr><th>#</th><th>شرح کالا</th><th>تعداد</th><th>فی (تومان)</th><th>جمع (تومان)</th></tr></thead>
-      <tbody>${itemsRows || '<tr><td colspan="5">—</td></tr>'}</tbody>
+      <colgroup>
+        <col style="width:7%">
+        <col style="width:35%">
+        <col style="width:12%">
+        <col style="width:15%">
+        <col style="width:15%">
+        <col style="width:16%">
+      </colgroup>
+      <thead><tr>
+        <th>#</th>
+        <th>شرح کالا</th>
+        <th>واحد</th>
+        <th>وزن / تعداد</th>
+        <th>فی (هر واحد/کیلو)</th>
+        <th>جمع (تومان)</th>
+      </tr></thead>
+      <tbody>${itemsRows || '<tr><td colspan="6">—</td></tr>'}</tbody>
     </table>
     <div class="invoice-totals">
-      <table><tbody>
-        <tr><th>جمع کالاها</th><td class="num">${fmt(subtotal)}</td></tr>
-        <tr><th>ارزش افزوده (${rate}٪)</th><td class="num">${fmt(vat)}</td></tr>
-        <tr><th>مبلغ کل</th><td class="num"><b>${fmt(total)}</b></td></tr>
-      </tbody></table>
+      <table>
+        <colgroup><col style="width:58%"><col style="width:42%"></colgroup>
+        <tbody>
+          <tr><th>جمع کالاها</th><td class="num">${fmt(subtotal)}</td></tr>
+          ${vatRow}
+          <tr><th>مبلغ کل</th><td class="num"><b>${fmt(total)}</b></td></tr>
+        </tbody>
+      </table>
     </div>
     ${payDetails}
     ${stampFooterHtml(showStamp)}
@@ -1448,9 +1670,14 @@ function buildPurchaseInvoiceHtml(pur, showStamp){
 function buildInvoiceShareText(type, doc){
   if(type==='sale'){
     const cust = doc.customerId ? DB.customers.find(c=>c.id===doc.customerId) : null;
-    const payTxt = doc.payment==='cash'?'نقدی':doc.payment==='credit'?'نسیه':'چک';
+    const payTxt = doc.payment==='cash'
+      ? (doc.cashAccount==='bank' ? 'نقدی (بانک)' : 'نقدی (صندوق)')
+      : (doc.payment==='credit' ? 'نسیه' : 'چک');
     let t = `${DB.settings.storeName||'فروشگاه ودودیان'}\nفاکتور فروش شماره ${doc.no||'—'} — تاریخ ${gregorianToJalali(doc.date)}\nمشتری: ${cust?cust.name:'نقدی'}\n`;
-    (doc.items||[]).forEach(it=>{ t += `• ${it.description} × ${fmt(it.qty)} × ${fmt(it.price)} = ${fmt((it.qty||0)*(it.price||0))}\n`; });
+    (doc.items||[]).forEach(it=>{
+      const unit = it.unit||'عدد';
+      t += `• ${it.description} — ${fmt(it.qty)} ${unit} × ${fmt(it.price)} = ${fmt((it.qty||0)*(it.price||0))}\n`;
+    });
     t += `جمع کل: ${fmt(doc.total||0)} تومان\nنوع پرداخت: ${payTxt}`;
     if(doc.payment==='credit'){
       const rem = saleRemaining(doc);
@@ -1464,7 +1691,10 @@ function buildInvoiceShareText(type, doc){
   } else {
     const sup = doc.supplierId ? DB.suppliers.find(s=>s.id===doc.supplierId) : null;
     let t = `${DB.settings.storeName||'فروشگاه ودودیان'}\nفاکتور خرید شماره ${doc.no||'—'} — تاریخ ${gregorianToJalali(doc.date)}\nتأمین‌کننده: ${sup?sup.name:'نقدی'}\n`;
-    (doc.items||[]).forEach(it=>{ t += `• ${it.description} × ${fmt(it.qty)} × ${fmt(it.price)} = ${fmt((it.qty||0)*(it.price||0))}\n`; });
+    (doc.items||[]).forEach(it=>{
+      const unit = it.unit||'عدد';
+      t += `• ${it.description} — ${fmt(it.qty)} ${unit} × ${fmt(it.price)} = ${fmt((it.qty||0)*(it.price||0))}\n`;
+    });
     t += `جمع کل: ${fmt(doc.total||0)} تومان`;
     return t;
   }
@@ -1481,7 +1711,11 @@ function getDocPartyPhone(type, doc){
 function openInvoiceModal(type, id){
   const doc = type==='sale' ? DB.sales.find(s=>s.id===id) : DB.purchases.find(p=>p.id===id);
   if(!doc){ showAlert('سند پیدا نشد'); return; }
-  window._invoiceCtx = {type, id, showStamp: !!DB.settings.showStampSignature};
+  window._invoiceCtx = {
+    type, id,
+    showStamp: DB.settings.showStampSignature !== false,
+    showLogo: DB.settings.showInvoiceLogo !== false
+  };
   renderInvoiceModal();
 }
 function renderInvoiceModal(){
@@ -1490,8 +1724,8 @@ function renderInvoiceModal(){
   const doc = ctx.type==='sale' ? DB.sales.find(s=>s.id===ctx.id) : DB.purchases.find(p=>p.id===ctx.id);
   if(!doc){ showAlert('سند پیدا نشد'); return; }
   const html = ctx.type==='sale'
-    ? buildSaleInvoiceHtml(doc, ctx.showStamp)
-    : buildPurchaseInvoiceHtml(doc, ctx.showStamp);
+    ? buildSaleInvoiceHtml(doc, ctx.showStamp, ctx.showLogo)
+    : buildPurchaseInvoiceHtml(doc, ctx.showStamp, ctx.showLogo);
 
   let settleBtn = '';
   if(ctx.type==='sale' && doc.payment==='credit' && saleRemaining(doc) > 0.01){
@@ -1507,7 +1741,10 @@ function renderInvoiceModal(){
       <div class="modal-box" style="max-width:720px">
         <div class="no-print" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
           <h4 style="margin:0">🧾 ${ctx.type==='sale'?'فاکتور فروش':'فاکتور خرید'}</h4>
-          <label style="margin:0;font-size:.8rem"><input type="checkbox" ${ctx.showStamp?'checked':''} onchange="toggleInvoiceStamp(this.checked)"> نمایش مهر و امضا</label>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:.78rem">
+            <label style="margin:0"><input type="checkbox" ${ctx.showLogo?'checked':''} onchange="toggleInvoiceLogo(this.checked)"> لوگوی پس‌زمینه</label>
+            <label style="margin:0"><input type="checkbox" ${ctx.showStamp?'checked':''} onchange="toggleInvoiceStamp(this.checked)"> مهر و امضا</label>
+          </div>
         </div>
         <div id="invoiceArea">${html}</div>
         <div class="modal-actions no-print">
@@ -1526,6 +1763,11 @@ function renderInvoiceModal(){
 function toggleInvoiceStamp(val){
   if(!window._invoiceCtx) return;
   window._invoiceCtx.showStamp = !!val;
+  renderInvoiceModal();
+}
+function toggleInvoiceLogo(val){
+  if(!window._invoiceCtx) return;
+  window._invoiceCtx.showLogo = !!val;
   renderInvoiceModal();
 }
 function printCurrentModal(){ window.print(); }
@@ -1551,7 +1793,7 @@ function openSaleReturnModal(saleId){
   if(!sale){ showAlert('فاکتور پیدا نشد'); return; }
   const rows = (sale.items||[]).map((it,i)=>`<tr>
     <td>${esc(it.description||'')}</td>
-    <td class="num">${fmt(it.qty)}</td>
+    <td class="num">${fmt(it.qty)} ${esc(it.unit||'عدد')}</td>
     <td class="num">${fmt(it.price)}</td>
     <td><input type="number" id="retQty_${i}" min="0" max="${it.qty}" value="0" step="0.01" style="max-width:90px"></td>
   </tr>`).join('');
@@ -1561,14 +1803,14 @@ function openSaleReturnModal(saleId){
     <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
       <div class="modal-box" style="max-width:620px">
         <h4>↩️ برگشت از فروش فاکتور ${esc(sale.no||'')}</h4>
-        <p class="hint">تعداد کالاهایی که برگشت داده می‌شوند را وارد کنید.</p>
-        <table><thead><tr><th>کالا</th><th>تعداد فاکتور</th><th>فی</th><th>تعداد برگشتی</th></tr></thead><tbody>${rows}</tbody></table>
-        <div class="row" style="margin-top:8px">
-          <div><label>نحوه برگشت وجه</label><select id="retRefund">
+        <p class="hint">مقدار کالاهایی که برگشت داده می‌شوند را وارد کنید.</p>
+        <table><thead><tr><th>کالا</th><th>مقدار فاکتور</th><th>فی</th><th>مقدار برگشتی</th></tr></thead><tbody>${rows}</tbody></table>
+        <div class="form-grid" style="margin-top:10px">
+          <div class="fg-item"><label>نحوه برگشت وجه</label><select id="retRefund">
             <option value="credit" ${defaultRefund==='credit'?'selected':''}>بستانکار کردن مشتری (کاهش بدهی)</option>
             <option value="cash" ${defaultRefund==='cash'?'selected':''}>بازگشت نقدی از صندوق</option>
           </select></div>
-          <div><label>تاریخ (شمسی)</label><input id="retDate" value="${todayJalali()}"></div>
+          <div class="fg-item"><label>تاریخ (شمسی)</label><input id="retDate" value="${todayJalali()}"></div>
         </div>
         <div style="margin-top:8px"><label>دلیل (اختیاری)</label><input id="retReason"></div>
         <div class="modal-actions">
@@ -1602,7 +1844,7 @@ function openPurchaseReturnModal(purchaseId){
   if(!pur){ showAlert('خرید پیدا نشد'); return; }
   const rows = (pur.items||[]).map((it,i)=>`<tr>
     <td>${esc(it.description||'')}</td>
-    <td class="num">${fmt(it.qty)}</td>
+    <td class="num">${fmt(it.qty)} ${esc(it.unit||'عدد')}</td>
     <td class="num">${fmt(it.price)}</td>
     <td><input type="number" id="pretQty_${i}" min="0" max="${it.qty}" value="0" step="0.01" style="max-width:90px"></td>
   </tr>`).join('');
@@ -1612,14 +1854,14 @@ function openPurchaseReturnModal(purchaseId){
     <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
       <div class="modal-box" style="max-width:620px">
         <h4>↩️ برگشت از خرید ${esc(pur.no||'')}</h4>
-        <p class="hint">تعداد کالاهایی که برگشت داده می‌شوند را وارد کنید.</p>
-        <table><thead><tr><th>کالا</th><th>تعداد خرید</th><th>فی</th><th>تعداد برگشتی</th></tr></thead><tbody>${rows}</tbody></table>
-        <div class="row" style="margin-top:8px">
-          <div><label>نحوه برگشت وجه</label><select id="pretRefund">
+        <p class="hint">مقدار کالاهایی که برگشت داده می‌شوند را وارد کنید.</p>
+        <table><thead><tr><th>کالا</th><th>مقدار خرید</th><th>فی</th><th>مقدار برگشتی</th></tr></thead><tbody>${rows}</tbody></table>
+        <div class="form-grid" style="margin-top:10px">
+          <div class="fg-item"><label>نحوه برگشت وجه</label><select id="pretRefund">
             <option value="credit" ${defaultRefund==='credit'?'selected':''}>کاهش بدهی به تأمین‌کننده</option>
             <option value="cash" ${defaultRefund==='cash'?'selected':''}>دریافت نقدی به صندوق</option>
           </select></div>
-          <div><label>تاریخ (شمسی)</label><input id="pretDate" value="${todayJalali()}"></div>
+          <div class="fg-item"><label>تاریخ (شمسی)</label><input id="pretDate" value="${todayJalali()}"></div>
         </div>
         <div style="margin-top:8px"><label>دلیل (اختیاری)</label><input id="pretReason"></div>
         <div class="modal-actions">
@@ -1656,7 +1898,7 @@ function buildCustomerStatementHtml(cust, lines, openInv, showStamp){
     bal += (l.debit||0) - (l.credit||0);
     return `<tr>
       <td>${gregorianToJalali(l.date)}</td>
-      <td>${esc(l.description||sourceLabel(l.source))}</td>
+      <td style="text-align:right !important">${esc(l.description||sourceLabel(l.source))}</td>
       <td class="num">${l.debit?fmt(l.debit):''}</td>
       <td class="num">${l.credit?fmt(l.credit):''}</td>
       <td class="num">${fmt(bal)}</td>
@@ -1676,18 +1918,20 @@ function buildCustomerStatementHtml(cust, lines, openInv, showStamp){
 
   return `<div class="invoice-box">
     ${invoiceHeaderHtml('صورتحساب مشتری', '', todayISO())}
-    <div class="row" style="margin-bottom:6px">
+    <div class="invoice-meta">
       <div><b>مشتری:</b> ${esc(cust.name)}</div>
-      <div>${cust.phone?`<b>تلفن:</b> ${esc(cust.phone)}`:''}</div>
+      ${cust.phone?`<div><b>تلفن:</b> ${esc(cust.phone)}</div>`:''}
       <div><b>مانده فعلی:</b> <span class="num">${fmt(Math.abs(balance))}</span> تومان (${balTxt})</div>
     </div>
     <h4 style="margin:10px 0 4px">گردش حساب</h4>
     <table>
+      <colgroup><col style="width:18%"><col style="width:36%"><col style="width:16%"><col style="width:16%"><col style="width:14%"></colgroup>
       <thead><tr><th>تاریخ</th><th>شرح</th><th>بدهکار</th><th>بستانکار</th><th>مانده</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="5">گردشی ثبت نشده</td></tr>'}</tbody>
     </table>
     <h4 style="margin:14px 0 4px">فاکتورهای نسیه باز</h4>
     <table>
+      <colgroup><col style="width:15%"><col style="width:15%"><col style="width:16%"><col style="width:13%"><col style="width:13%"><col style="width:15%"><col style="width:13%"></colgroup>
       <thead><tr><th>تاریخ</th><th>فاکتور</th><th>مبلغ</th><th>برگشتی</th><th>پرداختی</th><th>باقی‌مانده</th><th class="no-print"></th></tr></thead>
       <tbody>${openRows || '<tr><td colspan="7">فاکتور نسیه بازی وجود ندارد</td></tr>'}</tbody>
     </table>
@@ -1713,7 +1957,7 @@ function openCustomerStatement(cid){
     .filter(x=>x.l.subsidiaryType==='customer' && x.l.subsidiaryId===cid)
     .sort((a,b)=> (a.l.date||'').localeCompare(b.l.date||'') || a.idx-b.idx);
   const openInv = getOpenCreditSales(cid);
-  const showStamp = !!DB.settings.showStampSignature;
+  const showStamp = DB.settings.showStampSignature !== false;
   const html = buildCustomerStatementHtml(cust, lines, openInv, showStamp);
   window._statementCtx = {cid};
   const r = document.getElementById('modalRoot');
@@ -1762,9 +2006,9 @@ function openSettleModal(saleId, reopenCustomerId){
         <p class="hint">مشتری: <b>${esc(cust?cust.name:'—')}</b><br>مبلغ فاکتور: ${fmt(sale.total||0)} تومان<br>باقی‌مانده: <b>${fmt(rem)}</b> تومان</p>
         <label>مبلغ دریافتی (تومان)</label>
         <input id="settleAmt" type="number" value="${Math.round(rem)}" min="1">
-        <div class="row" style="margin-top:8px">
-          <div><label>محل دریافت</label><select id="settleAcc"><option value="cash">صندوق</option><option value="bank">بانک</option></select></div>
-          <div><label>تاریخ (شمسی)</label><input id="settleDate" value="${todayJalali()}"></div>
+        <div class="form-grid" style="margin-top:8px">
+          <div class="fg-item"><label>محل دریافت</label><select id="settleAcc"><option value="cash">صندوق</option><option value="bank">بانک</option></select></div>
+          <div class="fg-item"><label>تاریخ (شمسی)</label><input id="settleDate" value="${todayJalali()}"></div>
         </div>
         <div style="margin-top:8px"><label>توضیح (اختیاری)</label><input id="settleDesc" placeholder="تسویه فاکتور"></div>
         <div class="modal-actions">
@@ -1799,7 +2043,7 @@ function globalSearch(q){
   const match = (s)=> String(s??'').toLowerCase().includes(term);
   DB.customers.forEach(c=>{ if(match(c.name)||match(c.phone)) res.customers.push(c); });
   DB.suppliers.forEach(s=>{ if(match(s.name)||match(s.phone)) res.suppliers.push(s); });
-  DB.products.forEach(p=>{ if(match(p.name)) res.products.push(p); });
+  DB.products.forEach(p=>{ if(match(p.name)||match(p.unit)) res.products.push(p); });
   DB.checks.forEach(c=>{
     if(match(c.number)||match(c.bank)||match(c.sayad)||match(c.amount)||match(partyName(c.partyType,c.partyId)))
       res.checks.push(c);
@@ -1855,7 +2099,7 @@ function renderGlobalSearchResults(){
   if(res.products.length){
     sections.push(`<div class="journal-entry"><div class="journal-head"><b>📋 کالاها (${res.products.length})</b></div>
       ${res.products.slice(0,10).map(p=>`<div class="reminder-item">
-        <span>${esc(p.name)} — قیمت ${fmt(p.price)} — موجودی ${fmt(p.stock||0)}</span>
+        <span>${esc(p.name)} (${esc(p.unit||'عدد')}) — قیمت ${fmt(p.price)} — موجودی ${fmt(p.stock||0)}</span>
         <button class="sm ghost" onclick="closeModal();go('products')">کالاها</button>
       </div>`).join('')}</div>`);
   }
@@ -1949,12 +2193,14 @@ async function exportCSV(filename, rows){
 }
 function payLabel(p){ return p==='cash'?'نقدی':p==='credit'?'نسیه':p==='check'?'چک':p||''; }
 function exportSalesCSV(){
-  const rows = [['شماره فاکتور','تاریخ شمسی','تاریخ میلادی','مشتری','نوع پرداخت','جمع کالا','تخفیف','فروش خالص','ارزش افزوده','مبلغ کل','باقی‌مانده نسیه']];
+  const rows = [['شماره فاکتور','تاریخ شمسی','تاریخ میلادی','مشتری','نوع پرداخت','محل نقد','ارزش افزوده فعال','جمع کالا','تخفیف','فروش خالص','ارزش افزوده','مبلغ کل','باقی‌مانده نسیه']];
   DB.sales.forEach(s=>{
     rows.push([
       s.no||'', gregorianToJalali(s.date), s.date,
       s.customerId ? partyName('customer', s.customerId) : 'نقدی',
       payLabel(s.payment),
+      s.cashAccount==='bank'?'بانک':(s.payment==='cash'?'صندوق':''),
+      s.applyVat===false?'خیر':'بله',
       s.gross != null ? s.gross : '', s.discount||0, s.subtotal||0, s.vat||0, s.total||0,
       s.payment==='credit' ? saleRemaining(s) : ''
     ]);
@@ -1962,12 +2208,15 @@ function exportSalesCSV(){
   exportCSV('sales-'+todayISO()+'.csv', rows);
 }
 function exportPurchasesCSV(){
-  const rows = [['شماره خرید','تاریخ شمسی','تاریخ میلادی','تأمین‌کننده','نوع پرداخت','جمع کالا','ارزش افزوده','مبلغ کل']];
+  const rows = [['شماره خرید','تاریخ شمسی','تاریخ میلادی','تأمین‌کننده','نوع پرداخت','محل نقد','ارزش افزوده فعال','جمع کالا','ارزش افزوده','مبلغ کل']];
   DB.purchases.forEach(p=>{
     rows.push([
       p.no||'', gregorianToJalali(p.date), p.date,
       p.supplierId ? partyName('supplier', p.supplierId) : 'نقدی',
-      payLabel(p.payment), p.subtotal||0, p.vat||0, p.total||0
+      payLabel(p.payment),
+      p.cashAccount==='bank'?'بانک':(p.payment==='cash'?'صندوق':''),
+      p.applyVat===false?'خیر':'بله',
+      p.subtotal||0, p.vat||0, p.total||0
     ]);
   });
   exportCSV('purchases-'+todayISO()+'.csv', rows);
@@ -1986,8 +2235,8 @@ function exportSuppliersCSV(){
   exportCSV('suppliers-'+todayISO()+'.csv', rows);
 }
 function exportProductsCSV(){
-  const rows = [['نام','قیمت فروش','بهای تمام شده','موجودی']];
-  DB.products.forEach(p=>rows.push([p.name, p.price||0, p.cost||0, p.stock||0]));
+  const rows = [['نام','واحد','قیمت فروش','بهای تمام شده','موجودی']];
+  DB.products.forEach(p=>rows.push([p.name, p.unit||'عدد', p.price||0, p.cost||0, p.stock||0]));
   exportCSV('products-'+todayISO()+'.csv', rows);
 }
 function exportChecksCSV(){
@@ -2068,9 +2317,9 @@ function exportReportCSV(){
     ['فروش چکی', rep.salesByPay.check],
     ['جمع خرید', rep.purchaseTotal],
     [],
-    ['کالا','تعداد','فروش','سود تقریبی']
+    ['کالا','واحد','مقدار','فروش','سود تقریبی']
   ];
-  rep.topProducts.forEach(p=>rows.push([p.name, p.qty, p.revenue, p.revenue - p.cost]));
+  rep.topProducts.forEach(p=>rows.push([p.name, p.unit||'عدد', p.qty, p.revenue, p.revenue - p.cost]));
   exportCSV('report-'+todayISO()+'.csv', rows);
 }
 

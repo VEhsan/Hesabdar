@@ -129,7 +129,7 @@ function renderSalePurchaseParseResult(obj, type){
     👤 طرف حساب: <b>${esc(obj.party_name||'—')}</b><br>
     💳 نوع پرداخت: <b>${pay}</b>${checkHtml}<br>
     📦 اقلام:
-    ${(obj.items||[]).map(i=>`<br>  • ${esc(i.description)} — ${fmt(i.quantity)} × ${fmt(i.unit_price)}`).join('')}
+    ${(obj.items||[]).map(i=>`<br>  • ${esc(i.description)} — ${fmt(i.quantity)} ${esc(i.unit||'عدد')} × ${fmt(i.unit_price)}`).join('')}
     <br><br>
     <button class="success sm" onclick='aiExecute(window._lastParsed, window._lastType)'>✅ ثبت نهایی</button>
   </div>`;
@@ -188,9 +188,9 @@ async function aiParse(){
   "party_name": "نام مشتری/تأمین‌کننده یا null",
   "payment_type": "cash|credit|check",
   "check": { "number": "شماره چک یا خالی", "bank": "نام بانک یا خالی", "sayad": "شماره صیادی یا خالی", "due_date_text": "عبارت تاریخ سررسید یا خالی", "description": "توضیح چک یا خالی" } یا null,
-  "items": [{"description":"شرح کالا","quantity":عدد,"unit_price":عدد}]
+  "items": [{"description":"شرح کالا","unit":"عدد یا کیلوگرم","quantity":عدد یا وزن,"unit_price":عدد}]
 }
-قوانین: اعداد فارسی به انگلیسی. نقدی=cash، نسیه=credit، چک=check. اگر پرداخت چک است، اطلاعات چک را استخراج کن (شماره صیادی را هم اگر ذکر شده استخراج کن). پیش‌فرض cash.`;
+قوانین: اعداد فارسی به انگلیسی. نقدی=cash، نسیه=credit، چک=check. اگر کالا با وزن/کیلوگرم فروخته یا خریده می‌شود unit را "کیلوگرم" بگذار و quantity همان وزن به کیلوگرم است و unit_price فی هر کیلوگرم است. در غیر این صورت unit را "عدد" بگذار. اگر پرداخت چک است، اطلاعات چک را استخراج کن. پیش‌فرض cash.`;
   } else if(type==='check'){
     prompt = `شما یک دستیار حسابداری فارسی هستید. این متن مربوط به ثبت یک چک است:
 «${text}»
@@ -249,6 +249,11 @@ async function aiParse(){
     const dateInfo = resolvePersianDate(obj.date_text || 'امروز');
     obj._jalali = dateInfo.jalali;
     obj._iso = dateInfo.gregorian;
+    (obj.items||[]).forEach(it=>{
+      if(!it.unit) it.unit = 'عدد';
+      if(!it.quantity) it.quantity = 1;
+      if(!it.unit_price) it.unit_price = 0;
+    });
     if(obj.check){
       const dueInfo = resolvePersianDate(obj.check.due_date_text || obj.date_text || 'امروز');
       obj.check._dueISO = obj.check.due_date_text ? dueInfo.gregorian : '';
@@ -300,11 +305,17 @@ async function aiExecute(parsed, type){
     }
     const items = (parsed.items||[]).map(it=>{
       let prod = DB.products.find(p=>p.name===it.description);
+      const unit = it.unit || 'عدد';
       if(!prod){
-        prod = {id:uid(), name:it.description, price:it.unit_price||0, cost:it.unit_price||0, stock:0};
+        prod = {id:uid(), name:it.description, unit, price:it.unit_price||0, cost:it.unit_price||0, stock:0};
         DB.products.push(prod);
+      } else if(!prod.unit){
+        prod.unit = unit;
       }
-      return {productId:prod.id, description:it.description, qty:it.quantity||1, price:it.unit_price||0};
+      return {
+        productId:prod.id, description:it.description,
+        unit: unit, qty:it.quantity||1, price:it.unit_price||0
+      };
     });
 
     let checkInfo = null;
@@ -390,7 +401,7 @@ async function aiAsk(){
     bank: getAccountBalance('1020'),
     customers: DB.customers.map(c=>({name:c.name, phone:c.phone||'', balance:customerBalance(c.id)})),
     suppliers: DB.suppliers.map(s=>({name:s.name, balance:supplierBalance(s.id)})),
-    products: DB.products.map(p=>({name:p.name, price:p.price, cost:p.cost, stock:p.stock||0})),
+    products: DB.products.map(p=>({name:p.name, unit:p.unit||'عدد', price:p.price, cost:p.cost, stock:p.stock||0})),
     checks: DB.checks.slice(-80).map(c=>{
       const diff = c.dueDate ? daysUntil(c.dueDate) : null;
       return {
@@ -426,7 +437,7 @@ async function aiAsk(){
       netProfit: monthReport.netProfit,
       salesByPay: monthReport.salesByPay,
       purchaseTotal: monthReport.purchaseTotal,
-      topProducts: monthReport.topProducts.slice(0,5).map(p=>({name:p.name, qty:p.qty, revenue:p.revenue}))
+      topProducts: monthReport.topProducts.slice(0,5).map(p=>({name:p.name, unit:p.unit, qty:p.qty, revenue:p.revenue}))
     },
     returnsSummary: {
       saleReturnsCount: (DB.saleReturns||[]).length,
@@ -451,7 +462,7 @@ async function aiAsk(){
     }))
   };
 
-  const prompt = `شما دستیار حسابداری فروشگاه هستید و به همهٔ بخش‌های برنامه دسترسی دارید (فروش، خرید، برگشت‌ها، مشتریان، تأمین‌کنندگان، کالاها، چک‌ها، صندوق، بانک، فاکتورهای نسیه باز، گزارش سود و زیان، تراز و اسناد). با توجه به داده‌های JSON زیر به سؤال کاربر پاسخ کوتاه، دقیق و فارسی بده. مبالغ به تومان است و تاریخ‌ها شمسی هستند. اگر داده‌ای در دسترس نبود صادقانه بگو.
+  const prompt = `شما دستیار حسابداری فروشگاه هستید و به همهٔ بخش‌های برنامه دسترسی دارید. با توجه به داده‌های JSON زیر به سؤال کاربر پاسخ کوتاه، دقیق و فارسی بده. مبالغ به تومان است و تاریخ‌ها شمسی هستند. اگر کالایی واحد کیلوگرم دارد، مقدار آن وزن است. اگر داده‌ای در دسترس نبود صادقانه بگو.
 
 سؤال: ${q}
 داده‌ها: ${JSON.stringify(context)}`;
