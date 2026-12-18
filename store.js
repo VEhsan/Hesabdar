@@ -7,11 +7,34 @@ let DB = JSON.parse(
 ) || {
   products: [], customers: [], suppliers: [],
   sales: [], purchases: [], checks: [], journal: [],
-  settings: { vatRate: 10, groqKey: '', model: '', modelsCache: [] }
+  settings: { vatRate: 10, groqKey: '', model: '', modelsCache: [], notifyBrowser: false }
 };
-if(!DB.settings) DB.settings = { vatRate: 10, groqKey: '', model: '', modelsCache: [] };
-if(!DB.settings.modelsCache) DB.settings.modelsCache = [];
+['products','customers','suppliers','sales','purchases','checks','journal'].forEach(k=>{
+  if(!Array.isArray(DB[k])) DB[k] = [];
+});
+DB.settings = Object.assign(
+  { vatRate: 10, groqKey: '', model: '', modelsCache: [], notifyBrowser: false },
+  DB.settings || {}
+);
+if(!Array.isArray(DB.settings.modelsCache)) DB.settings.modelsCache = [];
 function save(){ localStorage.setItem(DB_KEY, JSON.stringify(DB)); }
+
+const ACCOUNT_NAMES = {
+  '1010':'صندوق',
+  '1020':'بانک',
+  '1031':'مشتریان',
+  '1041':'چک‌های دریافتنی',
+  '1050':'موجودی کالا',
+  '1060':'مالیات خرید',
+  '2011':'تأمین‌کنندگان',
+  '2021':'چک‌های پرداختنی',
+  '2030':'مالیات فروش',
+  '3000':'سرمایه',
+  '4010':'فروش کالا',
+  '4900':'سایر درآمدها',
+  '5010':'بهای تمام شده',
+  '5900':'سایر هزینه‌ها'
+};
 
 // ================== ابزارها ==================
 function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,7); }
@@ -22,8 +45,13 @@ function esc(s){
     {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]
   ));
 }
+function getAccountBalance(code){
+  let dr=0,cr=0;
+  DB.journal.forEach(l=>{ if(l.accountCode===code){ dr+=l.debit||0; cr+=l.credit||0; } });
+  return dr - cr;
+}
 
-// ================== پنجره‌های داخلی (جایگزین prompt/alert/confirm) ==================
+// ================== پنجره‌های داخلی ==================
 function closeModal(){
   const r = document.getElementById('modalRoot');
   r.style.display = 'none';
@@ -93,6 +121,19 @@ function showAlert(msg){
       </div>
     </div>`;
   r.style.display = 'block';
+}
+
+// ================== نام طرف حساب ==================
+function partyName(type,id){
+  if(type==='customer'){
+    const c = DB.customers.find(x=>x.id===id);
+    return c ? c.name : 'مشتری حذف‌شده';
+  }
+  if(type==='supplier'){
+    const s = DB.suppliers.find(x=>x.id===id);
+    return s ? s.name : 'تأمین‌کننده حذف‌شده';
+  }
+  return 'سایر';
 }
 
 // ================== محاسبه مانده ==================
@@ -169,12 +210,17 @@ function recordSale(sale){
   addJournalEntry(lines, 'فروش', 'sale');
 
   if(sale.payment==='check' && total > 0){
+    const ci = sale.checkInfo || {};
     DB.checks.push({
-      id: uid(), number: 'چک فروش-'+saleId.slice(-4),
+      id: uid(),
+      number: ci.number || ('چک فروش-'+saleId.slice(-4)),
+      bank: ci.bank || '',
+      dueDate: ci.dueDate || '',
       amount: total, type: 'receivable',
       partyType: sale.customerId ? 'customer' : null,
       partyId: sale.customerId || null,
-      status: 'pending', date: sale.date
+      status: 'pending', date: sale.date,
+      description: ci.description || ''
     });
   }
 
@@ -220,12 +266,17 @@ function recordPurchase(pur){
   addJournalEntry(lines, 'خرید', 'purchase');
 
   if(pur.payment==='check' && total > 0){
+    const ci = pur.checkInfo || {};
     DB.checks.push({
-      id: uid(), number: 'چک خرید-'+purId.slice(-4),
+      id: uid(),
+      number: ci.number || ('چک خرید-'+purId.slice(-4)),
+      bank: ci.bank || '',
+      dueDate: ci.dueDate || '',
       amount: total, type: 'payable',
       partyType: pur.supplierId ? 'supplier' : null,
       partyId: pur.supplierId || null,
-      status: 'pending', date: pur.date
+      status: 'pending', date: pur.date,
+      description: ci.description || ''
     });
   }
 
@@ -233,37 +284,135 @@ function recordPurchase(pur){
   save();
 }
 
-// ================== تسویه چک ==================
+// ================== ثبت دستی چک ==================
+function addManualCheck(data){
+  const check = {
+    id: uid(),
+    number: data.number || '',
+    bank: data.bank || '',
+    dueDate: data.dueDate || '',
+    amount: data.amount || 0,
+    type: data.type === 'payable' ? 'payable' : 'receivable',
+    partyType: data.partyType || null,
+    partyId: data.partyId || null,
+    status: 'pending',
+    date: data.date || todayISO(),
+    description: data.description || ''
+  };
+  const lines = [];
+  if(check.type === 'receivable'){
+    lines.push({accountCode:'1041', debit:check.amount, credit:0, date:check.date});
+    if(check.partyType === 'customer' && check.partyId){
+      lines.push({accountCode:'1031', debit:0, credit:check.amount, date:check.date, subsidiaryType:'customer', subsidiaryId:check.partyId});
+    } else {
+      lines.push({accountCode:'4900', debit:0, credit:check.amount, date:check.date});
+    }
+  } else {
+    lines.push({accountCode:'2021', debit:0, credit:check.amount, date:check.date});
+    if(check.partyType === 'supplier' && check.partyId){
+      lines.push({accountCode:'2011', debit:check.amount, credit:0, date:check.date, subsidiaryType:'supplier', subsidiaryId:check.partyId});
+    } else {
+      lines.push({accountCode:'5900', debit:check.amount, credit:0, date:check.date});
+    }
+  }
+  DB.checks.push(check);
+  addJournalEntry(lines, 'ثبت چک #'+check.number, 'check_create');
+  save();
+  return check;
+}
+
+// ================== تسویه / برگشت چک ==================
 function clearCheck(cid){
   const c = DB.checks.find(x=>x.id===cid);
-  if(!c || c.status==='cleared') return;
+  if(!c || c.status!=='pending') return;
   c.status = 'cleared';
   let lines;
   if(c.type==='payable'){
     lines = [
-      {accountCode:'2021', debit:c.amount, credit:0},
-      {accountCode:'1020', debit:0, credit:c.amount}
+      {accountCode:'2021', debit:c.amount, credit:0, date:todayISO()},
+      {accountCode:'1020', debit:0, credit:c.amount, date:todayISO()}
     ];
   } else {
     lines = [
-      {accountCode:'1020', debit:c.amount, credit:0},
-      {accountCode:'1041', debit:0, credit:c.amount}
+      {accountCode:'1020', debit:c.amount, credit:0, date:todayISO()},
+      {accountCode:'1041', debit:0, credit:c.amount, date:todayISO()}
     ];
   }
   addJournalEntry(lines, 'تسویه چک #'+c.number, 'check_clear');
   save(); render();
 }
 
+function bounceCheck(cid){
+  const c = DB.checks.find(x=>x.id===cid);
+  if(!c || c.status!=='pending') return;
+  c.status = 'bounced';
+  const lines = [];
+  if(c.type === 'receivable'){
+    lines.push({accountCode:'1041', debit:0, credit:c.amount, date:todayISO()});
+    if(c.partyType === 'customer' && c.partyId){
+      lines.push({accountCode:'1031', debit:c.amount, credit:0, date:todayISO(), subsidiaryType:'customer', subsidiaryId:c.partyId});
+    } else {
+      lines.push({accountCode:'4900', debit:c.amount, credit:0, date:todayISO()});
+    }
+  } else {
+    lines.push({accountCode:'2021', debit:c.amount, credit:0, date:todayISO()});
+    if(c.partyType === 'supplier' && c.partyId){
+      lines.push({accountCode:'2011', debit:0, credit:c.amount, date:todayISO(), subsidiaryType:'supplier', subsidiaryId:c.partyId});
+    } else {
+      lines.push({accountCode:'5900', debit:0, credit:c.amount, date:todayISO()});
+    }
+  }
+  addJournalEntry(lines, 'برگشت چک #'+c.number, 'check_bounce');
+  save(); render();
+}
+
+// ================== خزانه‌داری (صندوق و بانک) ==================
+function postTreasury(tx){
+  const date = tx.date || todayISO();
+  const amount = tx.amount || 0;
+  const cashAcc = tx.account === 'bank' ? '1020' : '1010';
+  const lines = [];
+  if(tx.direction === 'in'){
+    lines.push({accountCode:cashAcc, debit:amount, credit:0, date});
+    if(tx.partyType === 'customer' && tx.partyId){
+      lines.push({accountCode:'1031', debit:0, credit:amount, date, subsidiaryType:'customer', subsidiaryId:tx.partyId});
+    } else if(tx.partyType === 'supplier' && tx.partyId){
+      lines.push({accountCode:'2011', debit:0, credit:amount, date, subsidiaryType:'supplier', subsidiaryId:tx.partyId});
+    } else {
+      lines.push({accountCode:'4900', debit:0, credit:amount, date});
+    }
+  } else {
+    if(tx.partyType === 'supplier' && tx.partyId){
+      lines.push({accountCode:'2011', debit:amount, credit:0, date, subsidiaryType:'supplier', subsidiaryId:tx.partyId});
+    } else if(tx.partyType === 'customer' && tx.partyId){
+      lines.push({accountCode:'1031', debit:amount, credit:0, date, subsidiaryType:'customer', subsidiaryId:tx.partyId});
+    } else {
+      lines.push({accountCode:'5900', debit:amount, credit:0, date});
+    }
+    lines.push({accountCode:cashAcc, debit:0, credit:amount, date});
+  }
+  addJournalEntry(lines, tx.description || (tx.direction==='in' ? 'دریافت' : 'پرداخت'), 'treasury');
+  save();
+}
+
+function postTransfer(tx){
+  const date = tx.date || todayISO();
+  const amount = tx.amount || 0;
+  const fromAcc = tx.from === 'bank' ? '1020' : '1010';
+  const toAcc = tx.to === 'bank' ? '1020' : '1010';
+  if(fromAcc === toAcc) return;
+  const lines = [
+    {accountCode:toAcc, debit:amount, credit:0, date},
+    {accountCode:fromAcc, debit:0, credit:amount, date}
+  ];
+  addJournalEntry(lines, tx.description || 'انتقال بین صندوق و بانک', 'transfer');
+  save();
+}
+
 // ================== تراز آزمایشی ==================
 function trialBalance(){
-  const accounts = {
-    '1010':'صندوق','1020':'بانک','1031':'مشتریان','1041':'چک‌های دریافتنی',
-    '1050':'موجودی کالا','1060':'مالیات خرید','2011':'تأمین‌کنندگان',
-    '2021':'چک‌های پرداختنی','2030':'مالیات فروش','3000':'سرمایه',
-    '4010':'فروش کالا','5010':'بهای تمام شده'
-  };
   const map = {};
-  Object.keys(accounts).forEach(k=>map[k]={name:accounts[k],dr:0,cr:0});
+  Object.keys(ACCOUNT_NAMES).forEach(k=>map[k]={name:ACCOUNT_NAMES[k],dr:0,cr:0});
   DB.journal.forEach(l=>{
     if(map[l.accountCode]){ map[l.accountCode].dr += l.debit||0; map[l.accountCode].cr += l.credit||0; }
   });
@@ -275,4 +424,16 @@ function trialBalance(){
     return {code,name:v.name,dr,cr};
   });
   return {rows,totalDr:tdr,totalCr:tcr};
+}
+
+// ================== چک‌های نزدیک سررسید ==================
+function getDueChecks(){
+  const res = [];
+  DB.checks.forEach(c=>{
+    if(c.status !== 'pending' || !c.dueDate) return;
+    const diff = daysUntil(c.dueDate);
+    if(diff !== null && diff <= 1) res.push({...c, _diff: diff});
+  });
+  res.sort((a,b)=> a._diff - b._diff);
+  return res;
 }

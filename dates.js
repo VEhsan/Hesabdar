@@ -73,32 +73,58 @@ function jalaliToISO(jy,jm,jd){
 }
 function todayJalali(){ return gregorianToJalali(todayISO()); }
 
+function parseJalaliInputToISO(val){
+  const t = toEnDigits(String(val||'').trim()).replace(/-/g,'/');
+  if(!t) return '';
+  const parts = t.split('/').map(Number);
+  if(parts.length === 3 && parts[0] > 1200){
+    try { return jalaliToISO(parts[0], parts[1], parts[2]); } catch(e){ return ''; }
+  }
+  return '';
+}
+
 // ================== تبدیل اعداد فارسی به انگلیسی ==================
 function toEnDigits(s){
   return String(s).replace(/[۰-۹]/g, d => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
 }
 
+// ================== فاصله تا یک تاریخ ==================
+function daysUntil(iso){
+  if(!iso) return null;
+  const [y,m,d] = iso.split('-').map(Number);
+  if(!y || !m || !d) return null;
+  const target = new Date(y, m-1, d);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((target - today) / 86400000);
+}
+
+function relativeDueLabel(dueDate){
+  const d = daysUntil(dueDate);
+  if(d === null) return '';
+  if(d === 0) return 'امروز';
+  if(d === 1) return 'فردا';
+  if(d === -1) return 'دیروز (معوق)';
+  if(d < 0) return Math.abs(d) + ' روز گذشته (معوق)';
+  return d + ' روز دیگر';
+}
+
 // ================== تشخیص تاریخ از متن ==================
-// ورودی: متن آزاد مثل «دیروز» / «هفته آینده» / «۱۴ روز دیگر» / «1405/03/15»
-// خروجی: { gregorian: 'YYYY-MM-DD', jalali: 'YYYY/MM/DD', source: 'عبارت اصلی' }
 function resolvePersianDate(text){
   const t = toEnDigits(String(text||'').trim());
   const today = new Date();
   let d = new Date(today.getFullYear(), today.getMonth(), today.getDate());
 
-  // تاریخ شمسی صریح
   let m = t.match(/(13\d{2}|14\d{2})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
   if(m){
     const iso = jalaliToISO(parseInt(m[1]), parseInt(m[2]), parseInt(m[3]));
     return {gregorian: iso, jalali: gregorianToJalali(iso), source: m[0]};
   }
-  // تاریخ میلادی صریح
   m = t.match(/(20\d{2})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
   if(m){
     const iso = `${m[1]}-${String(m[2]).padStart(2,'0')}-${String(m[3]).padStart(2,'0')}`;
     return {gregorian: iso, jalali: gregorianToJalali(iso), source: m[0]};
   }
-  // کلمات نسبی
   const kw = [
     ['پس‌فردا', 2], ['پس فردا', 2], ['پریروز', -2], ['دیروز', -1], ['امروز', 0], ['فردا', 1],
     ['هفته آینده', 7], ['هفته بعد', 7], ['هفته گذشته', -7], ['هفته پیش', -7],
@@ -111,7 +137,6 @@ function resolvePersianDate(text){
       return {gregorian: iso, jalali: gregorianToJalali(iso), source: k};
     }
   }
-  // الگوی «N روز/هفته/ماه/سال دیگر/بعد/پیش»
   m = t.match(/(\d+)\s*(روز|هفته|ماه|سال)\s*(دیگر|بعد|آینده|پیش|گذشته|قبل)/);
   if(m){
     const n = parseInt(m[1]);
@@ -121,7 +146,6 @@ function resolvePersianDate(text){
     const iso = dateToISO(d);
     return {gregorian: iso, jalali: gregorianToJalali(iso), source: m[0]};
   }
-  // پیش‌فرض: امروز
   const iso = dateToISO(d);
   return {gregorian: iso, jalali: gregorianToJalali(iso), source: 'امروز'};
 }

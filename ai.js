@@ -8,7 +8,6 @@ const FALLBACK_MODELS = [
   'llama-3.1-8b-instant'
 ];
 
-// دریافت لیست واقعی مدل‌های حساب کاربر
 async function fetchGroqModels(key){
   const res = await fetch('https://api.groq.com/openai/v1/models', {
     headers: { 'Authorization': 'Bearer ' + key }
@@ -20,12 +19,10 @@ async function fetchGroqModels(key){
     throw new Error(data.error?.message || data.message || 'HTTP ' + res.status);
   }
   const all = (data.data || []).map(m => m.id);
-  // حذف مدل‌های guard/safety/whisper/tts/embed/moderation
   const chat = all.filter(id => !/guard|whisper|tts|embed|moderation/i.test(id));
   return { all, chat };
 }
 
-// یک درخواست به Groq با یک مدل خاص
 async function callGroqWithModel(messages, model){
   const key = DB.settings.groqKey;
   if(!key) throw new Error('کلید Groq وارد نشده. به تنظیمات بروید و کلید را وارد کنید.');
@@ -43,14 +40,12 @@ async function callGroqWithModel(messages, model){
   if(!res.ok || data.error){
     const msg = data.error?.message || data.message || 'HTTP ' + res.status;
     const e = new Error(msg);
-    // خطاهایی که با تغییر مدل قابل حل هستند
     e.isModelError = /model|decommission|not found|does not exist|not_found|invalid_model|خالی/i.test(msg);
     throw e;
   }
   const msg = data.choices?.[0]?.message;
-  // برخی مدل‌های استدلالی (مثل qwen) ممکن است content خالی و reasoning_content داشته باشند
   const content = msg?.content || msg?.reasoning_content;
-  if(!content) {
+  if(!content){
     const e = new Error('پاسخ خالی از AI');
     e.isModelError = true;
     throw e;
@@ -58,12 +53,10 @@ async function callGroqWithModel(messages, model){
   return content;
 }
 
-// فراخوانی هوشمند: مدل فعلی → لیست کش → لیست تازه از سرور → fallback
 async function callGroq(messages){
   const key = DB.settings.groqKey;
   if(!key) throw new Error('کلید Groq وارد نشده. به تنظیمات بروید و کلید را وارد کنید.');
 
-  // اگر مدل و کش نداریم، اول لیست را بگیر
   if(!DB.settings.model && !(DB.settings.modelsCache && DB.settings.modelsCache.length)){
     try {
       const {chat} = await fetchGroqModels(key);
@@ -72,10 +65,9 @@ async function callGroq(messages){
         DB.settings.model = chat[0];
         save();
       }
-    } catch(_e){ /* با fallback ادامه می‌دهیم */ }
+    } catch(_e){}
   }
 
-  // ترتیب امتحان: مدل فعلی → کش → fallback
   const candidates = [...new Set([
     DB.settings.model,
     ...(DB.settings.modelsCache || []),
@@ -86,17 +78,15 @@ async function callGroq(messages){
   for(const model of candidates){
     try {
       const content = await callGroqWithModel(messages, model);
-      // مدل موفق را ذخیره کن
       DB.settings.model = model;
       save();
       return content;
     } catch(e){
       lastErr = e;
-      if(!e.isModelError) throw e; // خطای غیرمدل (شبکه/کلید) → ادامه نده
+      if(!e.isModelError) throw e;
     }
   }
 
-  // همه شکست خوردند - یک بار لیست تازه بگیر و دوباره امتحان کن
   try {
     const {chat} = await fetchGroqModels(key);
     if(chat.length){
@@ -114,12 +104,11 @@ async function callGroq(messages){
         }
       }
     }
-  } catch(_e){ /* ignore */ }
+  } catch(_e){}
 
   throw lastErr || new Error('هیچ مدلی پاسخ نداد');
 }
 
-// پاکسازی پاسخ AI از تگ‌های <think> و استخراج JSON
 function cleanAIJson(raw){
   let s = String(raw || '');
   s = s.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
@@ -127,95 +116,255 @@ function cleanAIJson(raw){
   return m ? m[0] : s;
 }
 
-// ================== تحلیل متن و استخراج داده ==================
+// ================== نمایش نتیجه استخراج ==================
+function renderSalePurchaseParseResult(obj, type){
+  const pay = obj.payment_type === 'credit' ? 'نسیه' : obj.payment_type === 'check' ? 'چک' : 'نقدی';
+  let checkHtml = '';
+  if(obj.payment_type === 'check' && obj.check){
+    checkHtml = `<br>🧾 چک: شماره <b>${esc(obj.check.number||'—')}</b>، بانک <b>${esc(obj.check.bank||'—')}</b>، سررسید <b>${obj.check._dueJalali || '—'}</b>`;
+  }
+  return `<div class="ai-result">
+    <b>✅ نتیجه استخراج:</b><br>
+    📅 تاریخ: <b>${obj._jalali}</b> <span class="muted">(${esc(obj.date_text||'امروز')})</span><br>
+    👤 طرف حساب: <b>${esc(obj.party_name||'—')}</b><br>
+    💳 نوع پرداخت: <b>${pay}</b>${checkHtml}<br>
+    📦 اقلام:
+    ${(obj.items||[]).map(i=>`<br>  • ${esc(i.description)} — ${fmt(i.quantity)} × ${fmt(i.unit_price)}`).join('')}
+    <br><br>
+    <button class="success sm" onclick='aiExecute(window._lastParsed, window._lastType)'>✅ ثبت نهایی</button>
+  </div>`;
+}
+
+function renderCheckParseResult(c){
+  const typeTxt = c.type === 'payable' ? 'پرداختنی' : 'دریافتنی';
+  return `<div class="ai-result">
+    <b>✅ نتیجه استخراج چک:</b><br>
+    نوع: <b>${typeTxt}</b><br>
+    شماره چک: <b>${esc(c.number||'—')}</b><br>
+    بانک: <b>${esc(c.bank||'—')}</b><br>
+    مبلغ: <b class="num">${fmt(c.amount||0)}</b> تومان<br>
+    تاریخ ثبت: <b>${c._jalali}</b><br>
+    تاریخ سررسید: <b>${c._dueJalali || '—'}</b><br>
+    طرف حساب: <b>${esc(c.party_name||'—')}</b><br>
+    توضیح: ${esc(c.description||'—')}<br><br>
+    <button class="success sm" onclick='aiExecute(window._lastParsed, window._lastType)'>✅ ثبت چک</button>
+  </div>`;
+}
+
+function renderTreasuryParseResult(t){
+  const dirTxt = t.direction === 'out' ? 'پرداخت' : 'دریافت';
+  const accTxt = t.account === 'bank' ? 'بانک' : 'صندوق';
+  const partyTxt = t.party_name
+    ? `${t.party_name} (${t.party_type==='customer'?'مشتری':t.party_type==='supplier'?'تأمین‌کننده':'سایر'})`
+    : 'سایر';
+  return `<div class="ai-result">
+    <b>✅ نتیجه استخراج دریافت/پرداخت:</b><br>
+    نوع: <b>${dirTxt}</b><br>
+    محل: <b>${accTxt}</b><br>
+    مبلغ: <b class="num">${fmt(t.amount||0)}</b> تومان<br>
+    تاریخ: <b>${t._jalali}</b><br>
+    طرف حساب: <b>${esc(partyTxt)}</b><br>
+    توضیح: ${esc(t.description||'—')}<br><br>
+    <button class="success sm" onclick='aiExecute(window._lastParsed, window._lastType)'>✅ ثبت</button>
+  </div>`;
+}
+
+// ================== تحلیل متن ==================
 async function aiParse(){
-  const text = document.getElementById('aiText').value.trim();
   const type = document.getElementById('aiType').value;
+  const text = document.getElementById('aiText').value.trim();
   if(!text){ showAlert('متن را وارد کنید'); return; }
   const out = document.getElementById('aiOut');
   out.innerHTML = '<div class="ai-result"><span class="spinner"></span> در حال تحلیل...</div>';
 
-  const prompt = `شما یک دستیار حسابداری فارسی هستید. این متن مربوط به یک ${type==='sale'?'فروش':'خرید'} است:
+  let prompt;
+  if(type==='sale' || type==='purchase'){
+    prompt = `شما یک دستیار حسابداری فارسی هستید. این متن مربوط به یک ${type==='sale'?'فروش':'خرید'} است:
 «${text}»
 اطلاعات را دقیقاً به صورت JSON خالص برگردان (فقط JSON، بدون هیچ متن اضافه):
 {
-  "date_text": "عبارت تاریخ به همان شکل در متن (مثلاً امروز، دیروز، هفته آینده، ۱۴ روز دیگر). اگر نبود: امروز",
-  "party_name": "نام مشتری یا تأمین‌کننده یا null",
+  "date_text": "عبارت تاریخ به همان شکل در متن، اگر نبود: امروز",
+  "party_name": "نام مشتری/تأمین‌کننده یا null",
   "payment_type": "cash|credit|check",
+  "check": { "number": "شماره چک یا خالی", "bank": "نام بانک یا خالی", "due_date_text": "عبارت تاریخ سررسید یا خالی", "description": "توضیح چک یا خالی" } یا null,
   "items": [{"description":"شرح کالا","quantity":عدد,"unit_price":عدد}]
 }
-قوانین: اعداد فارسی را به انگلیسی تبدیل کن. نقدی=cash، نسیه=credit، چک=check. پیش‌فرض cash.`;
+قوانین: اعداد فارسی به انگلیسی. نقدی=cash، نسیه=credit، چک=check. اگر پرداخت چک است، اطلاعات چک را استخراج کن. پیش‌فرض cash.`;
+  } else if(type==='check'){
+    prompt = `شما یک دستیار حسابداری فارسی هستید. این متن مربوط به ثبت یک چک است:
+«${text}»
+اطلاعات را دقیقاً به صورت JSON خالص برگردان (فقط JSON، بدون هیچ متن اضافه):
+{
+  "check": {
+    "type": "receivable|payable",
+    "number": "شماره چک",
+    "bank": "نام بانک",
+    "amount": عدد,
+    "date_text": "تاریخ ثبت چک یا امروز",
+    "due_date_text": "تاریخ سررسید یا خالی",
+    "party_name": "نام طرف حساب یا null",
+    "party_type": "customer|supplier|other",
+    "description": "توضیح"
+  }
+}
+قوانین: چک دریافتی/دریافتی/گرفتم = receivable؛ چک پرداختنی/دادم = payable. اعداد فارسی به انگلیسی. اگر طرف مشتری است party_type=customer و اگر تأمین‌کننده است supplier.`;
+  } else {
+    prompt = `شما یک دستیار حسابداری فارسی هستید. این متن مربوط به دریافت یا پرداخت نقدی/بانکی است:
+«${text}»
+اطلاعات را دقیقاً به صورت JSON خالص برگردان (فقط JSON، بدون هیچ متن اضافه):
+{
+  "treasury": {
+    "direction": "in|out",
+    "account": "cash|bank",
+    "amount": عدد,
+    "date_text": "تاریخ یا امروز",
+    "party_type": "customer|supplier|other",
+    "party_name": "نام طرف حساب یا null",
+    "description": "توضیح"
+  }
+}
+قوانین: دریافت/گرفتم = in؛ پرداخت/دادم = out. صندوق = cash، بانک/کارت = bank. اعداد فارسی به انگلیسی.`;
+  }
 
   let raw;
   try {
     raw = await callGroq([{role:'user', content:prompt}]);
   } catch(e){
     out.innerHTML = '<div class="ai-error">❌ خطا در ارتباط با هوش مصنوعی:\n' + esc(e.message) +
-      '\n\nراهنما:\n• کلید Groq در «تنظیمات» وارد و ذخیره شده باشد\n• اتصال اینترنت فعال باشد\n• در صفحهٔ «تنظیمات» دکمهٔ «تست اتصال» را بزنید</div>';
+      '\n\nراهنما:\n• کلید Groq در تنظیمات ذخیره شده باشد\n• اینترنت فعال باشد\n• در تنظیمات «تست اتصال» را بزنید</div>';
     return;
   }
 
-  let parsed;
+  let obj;
   try {
-    parsed = JSON.parse(cleanAIJson(raw));
+    obj = JSON.parse(cleanAIJson(raw));
   } catch(e){
     out.innerHTML = '<div class="ai-error">❌ پاسخ AI قابل خواندن نبود:\n' + esc(raw.slice(0,300)) + '</div>';
     return;
   }
 
-  const dateInfo = resolvePersianDate(parsed.date_text || 'امروز');
-  parsed._jalali = dateInfo.jalali;
-  parsed._iso = dateInfo.gregorian;
-  window._lastParsed = parsed;
-  window._lastType = type;
-
-  out.innerHTML = `
-    <div class="ai-result">
-      <b>✅ نتیجه استخراج:</b><br>
-      📅 تاریخ: <b>${parsed._jalali}</b> <span style="color:#666">(${esc(parsed.date_text || 'امروز')})</span><br>
-      👤 طرف حساب: <b>${esc(parsed.party_name || '—')}</b><br>
-      💳 نوع پرداخت: <b>${parsed.payment_type === 'credit' ? 'نسیه' : parsed.payment_type === 'check' ? 'چک' : 'نقدی'}</b><br>
-      📦 اقلام:
-      ${(parsed.items||[]).map(i=>`<br>  • ${esc(i.description)} — ${fmt(i.quantity)} × ${fmt(i.unit_price)}`).join('')}
-      <br><br>
-      <button class="success sm" onclick='aiExecute(window._lastParsed, window._lastType)'>✅ ثبت نهایی</button>
-    </div>`;
+  if(type==='sale' || type==='purchase'){
+    const dateInfo = resolvePersianDate(obj.date_text || 'امروز');
+    obj._jalali = dateInfo.jalali;
+    obj._iso = dateInfo.gregorian;
+    if(obj.check){
+      const dueInfo = resolvePersianDate(obj.check.due_date_text || obj.date_text || 'امروز');
+      obj.check._dueISO = obj.check.due_date_text ? dueInfo.gregorian : '';
+      obj.check._dueJalali = obj.check._dueISO ? gregorianToJalali(obj.check._dueISO) : '';
+      if(!obj.check.number) obj.check.number = '';
+    }
+    window._lastParsed = obj;
+    window._lastType = type;
+    out.innerHTML = renderSalePurchaseParseResult(obj, type);
+  } else if(type==='check'){
+    const c = obj.check || {};
+    const dateInfo = resolvePersianDate(c.date_text || 'امروز');
+    c._iso = dateInfo.gregorian;
+    c._jalali = dateInfo.jalali;
+    const dueInfo = resolvePersianDate(c.due_date_text || c.date_text || 'امروز');
+    c._dueISO = c.due_date_text ? dueInfo.gregorian : '';
+    c._dueJalali = c._dueISO ? gregorianToJalali(c._dueISO) : '';
+    c.type = c.type === 'payable' ? 'payable' : 'receivable';
+    window._lastParsed = c;
+    window._lastType = 'check';
+    out.innerHTML = renderCheckParseResult(c);
+  } else {
+    const t = obj.treasury || {};
+    const dateInfo = resolvePersianDate(t.date_text || 'امروز');
+    t._iso = dateInfo.gregorian;
+    t._jalali = dateInfo.jalali;
+    t.direction = t.direction === 'out' ? 'out' : 'in';
+    t.account = t.account === 'bank' ? 'bank' : 'cash';
+    window._lastParsed = t;
+    window._lastType = 'treasury';
+    out.innerHTML = renderTreasuryParseResult(t);
+  }
 }
 
 // ================== ثبت نتیجه در دیتابیس ==================
 async function aiExecute(parsed, type){
-  let partyId = null;
-  if(parsed.party_name){
-    if(type==='sale'){
-      let c = DB.customers.find(x=>x.name===parsed.party_name);
-      if(!c){ c={id:uid(), name:parsed.party_name}; DB.customers.push(c); }
-      partyId = c.id;
-    } else {
-      let s = DB.suppliers.find(x=>x.name===parsed.party_name);
-      if(!s){ s={id:uid(), name:parsed.party_name}; DB.suppliers.push(s); }
-      partyId = s.id;
+  if(type==='sale' || type==='purchase'){
+    let partyId = null;
+    if(parsed.party_name){
+      if(type==='sale'){
+        let c = DB.customers.find(x=>x.name===parsed.party_name);
+        if(!c){ c={id:uid(), name:parsed.party_name}; DB.customers.push(c); }
+        partyId = c.id;
+      } else {
+        let s = DB.suppliers.find(x=>x.name===parsed.party_name);
+        if(!s){ s={id:uid(), name:parsed.party_name}; DB.suppliers.push(s); }
+        partyId = s.id;
+      }
     }
-  }
-  const items = (parsed.items||[]).map(it=>{
-    let prod = DB.products.find(p=>p.name===it.description);
-    if(!prod){
-      prod = {id:uid(), name:it.description, price:it.unit_price||0, cost:it.unit_price||0, stock:0};
-      DB.products.push(prod);
-    }
-    return {productId:prod.id, description:it.description, qty:it.quantity||1, price:it.unit_price||0};
-  });
+    const items = (parsed.items||[]).map(it=>{
+      let prod = DB.products.find(p=>p.name===it.description);
+      if(!prod){
+        prod = {id:uid(), name:it.description, price:it.unit_price||0, cost:it.unit_price||0, stock:0};
+        DB.products.push(prod);
+      }
+      return {productId:prod.id, description:it.description, qty:it.quantity||1, price:it.unit_price||0};
+    });
 
-  if(type==='sale'){
-    recordSale({date:parsed._iso, customerId:partyId, payment:parsed.payment_type||'cash', discount:0, items});
-  } else {
-    recordPurchase({date:parsed._iso, supplierId:partyId, payment:parsed.payment_type||'cash', items});
+    let checkInfo = null;
+    if(parsed.payment_type === 'check' && parsed.check){
+      checkInfo = {
+        number: parsed.check.number || '',
+        bank: parsed.check.bank || '',
+        dueDate: parsed.check._dueISO || '',
+        description: parsed.check.description || ''
+      };
+    }
+
+    if(type==='sale'){
+      recordSale({date:parsed._iso, customerId:partyId, payment:parsed.payment_type||'cash', discount:0, items, checkInfo});
+    } else {
+      recordPurchase({date:parsed._iso, supplierId:partyId, payment:parsed.payment_type||'cash', items, checkInfo});
+    }
+  } else if(type==='check'){
+    const c = parsed;
+    let partyId = null, partyType = null;
+    if(c.party_name){
+      if(c.type === 'payable'){
+        let s = DB.suppliers.find(x=>x.name===c.party_name);
+        if(!s){ s={id:uid(), name:c.party_name}; DB.suppliers.push(s); }
+        partyId = s.id; partyType = 'supplier';
+      } else {
+        let cu = DB.customers.find(x=>x.name===c.party_name);
+        if(!cu){ cu={id:uid(), name:c.party_name}; DB.customers.push(cu); }
+        partyId = cu.id; partyType = 'customer';
+      }
+    }
+    addManualCheck({
+      type: c.type, number: c.number||'', bank: c.bank||'', amount: c.amount||0,
+      dueDate: c._dueISO||'', partyType, partyId,
+      description: c.description||'', date: c._iso || todayISO()
+    });
+  } else if(type==='treasury'){
+    const t = parsed;
+    let partyId = null, partyType = 'other';
+    if(t.party_name && (t.party_type === 'customer' || t.party_type === 'supplier')){
+      if(t.party_type === 'customer'){
+        let cu = DB.customers.find(x=>x.name===t.party_name);
+        if(!cu){ cu={id:uid(), name:t.party_name}; DB.customers.push(cu); }
+        partyId = cu.id; partyType = 'customer';
+      } else {
+        let s = DB.suppliers.find(x=>x.name===t.party_name);
+        if(!s){ s={id:uid(), name:t.party_name}; DB.suppliers.push(s); }
+        partyId = s.id; partyType = 'supplier';
+      }
+    }
+    postTreasury({
+      direction: t.direction, account: t.account, amount: t.amount||0,
+      date: t._iso||todayISO(), partyType, partyId, description: t.description||''
+    });
   }
   showAlert('✅ ثبت شد! سند حسابداری ایجاد شد.');
-  document.getElementById('aiOut').innerHTML = '';
+  const aiOut = document.getElementById('aiOut');
+  if(aiOut) aiOut.innerHTML = '';
   render();
 }
 
-// ================== پرسش از AI ==================
+// ================== پرسش از AI با دسترسی کامل ==================
 async function aiAsk(){
   const q = document.getElementById('aiQ').value.trim();
   if(!q) return;
@@ -223,15 +372,46 @@ async function aiAsk(){
   box.innerHTML = '<div class="ai-result"><span class="spinner"></span> در حال پاسخ...</div>';
 
   const context = {
-    customers: DB.customers.map(c=>({name:c.name, balance:customerBalance(c.id)})),
+    today: todayJalali(),
+    cash: getAccountBalance('1010'),
+    bank: getAccountBalance('1020'),
+    customers: DB.customers.map(c=>({name:c.name, phone:c.phone||'', balance:customerBalance(c.id)})),
     suppliers: DB.suppliers.map(s=>({name:s.name, balance:supplierBalance(s.id)})),
-    cash: (()=>{let d=0,c=0;DB.journal.forEach(l=>{if(l.accountCode==='1010'){d+=l.debit||0;c+=l.credit||0;}});return d-c;})(),
-    bank: (()=>{let d=0,c=0;DB.journal.forEach(l=>{if(l.accountCode==='1020'){d+=l.debit||0;c+=l.credit||0;}});return d-c;})(),
+    products: DB.products.map(p=>({name:p.name, price:p.price, cost:p.cost, stock:p.stock||0})),
+    checks: DB.checks.slice(-60).map(c=>{
+      const diff = c.dueDate ? daysUntil(c.dueDate) : null;
+      return {
+        number:c.number, bank:c.bank, amount:c.amount, type:c.type, status:c.status,
+        dueDate: c.dueDate ? gregorianToJalali(c.dueDate) : '',
+        dueInDays: diff,
+        party: c.partyId ? partyName(c.partyType, c.partyId) : 'سایر',
+        description: c.description || ''
+      };
+    }),
+    dueChecks: getDueChecks().map(c=>({
+      number:c.number, bank:c.bank, amount:c.amount, type:c.type,
+      dueDate: gregorianToJalali(c.dueDate), dueInDays:c._diff,
+      party: c.partyId ? partyName(c.partyType, c.partyId) : 'سایر'
+    })),
     totalSales: DB.sales.reduce((s,x)=>s+(x.total||0),0),
-    totalPurchases: DB.purchases.reduce((s,x)=>s+(x.total||0),0)
+    totalPurchases: DB.purchases.reduce((s,x)=>s+(x.total||0),0),
+    salesCount: DB.sales.length,
+    purchasesCount: DB.purchases.length,
+    trialBalance: trialBalance().rows.filter(r=>r.dr||r.cr).map(r=>({code:r.code,name:r.name,debit:r.dr,credit:r.cr})),
+    recentSales: DB.sales.slice(-10).reverse().map(s=>({
+      date:gregorianToJalali(s.date),
+      customer: s.customerId ? partyName('customer', s.customerId) : 'نقدی',
+      payment:s.payment, total:s.total
+    })),
+    recentPurchases: DB.purchases.slice(-10).reverse().map(p=>({
+      date:gregorianToJalali(p.date),
+      supplier: p.supplierId ? partyName('supplier', p.supplierId) : 'نقدی',
+      payment:p.payment, total:p.total
+    }))
   };
 
-  const prompt = `با توجه به داده‌های زیر به سؤال کاربر پاسخ کوتاه و دقیق فارسی بده.
+  const prompt = `شما دستیار حسابداری فروشگاه هستید. با توجه به داده‌های JSON زیر به سؤال کاربر پاسخ کوتاه، دقیق و فارسی بده. مبالغ به تومان است و تاریخ‌ها شمسی هستند. اگر داده‌ای در دسترس نبود صادقانه بگو.
+
 سؤال: ${q}
 داده‌ها: ${JSON.stringify(context)}`;
 
@@ -244,7 +424,7 @@ async function aiAsk(){
   }
 }
 
-// ================== تست سریع AI (برای عیب‌یابی) ==================
+// ================== تست سریع AI ==================
 async function quickTestAI(){
   const box = document.getElementById('aiTestOut');
   box.innerHTML = '<div class="ai-result"><span class="spinner"></span> در حال تست...</div>';
