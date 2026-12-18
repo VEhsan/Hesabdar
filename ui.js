@@ -157,7 +157,7 @@ function checkReminders(){
     showAlert('🔔 یادآوری چک‌ها:\n\n' + due.map(c=>{
       const d = daysUntil(c.dueDate);
       const when = d < 0 ? `${Math.abs(d)} روز معوق` : d === 0 ? 'سررسید امروز' : d === 1 ? 'سررسید فردا' : '';
-      return `• چک #${c.number||'—'} ${c.bank?('('+c.bank+')'):''} مبلغ ${fmt(c.amount)} تومان — ${when} — ${c.type==='receivable'?'دریافتنی':'پرداختنی'}`;
+      return `• چک #${c.number||'—'} ${c.bank?('('+c.bank+')'):''} مبلغ ${fmt(c.amount)} تومان — ${when} — ${c.type==='receivable'?'دریافتی':'پرداختنی'}`;
     }).join('\n'));
   }
 }
@@ -227,9 +227,17 @@ function updateRowUnitLabels(row){
 function startEditSale(id){
   const sale = DB.sales.find(s=>s.id===id);
   if(!sale){ showAlert('فاکتور پیدا نشد'); return; }
-  const hasRet = (DB.saleReturns||[]).some(r=>r.saleId===id);
-  if(hasRet){
+  if((DB.saleReturns||[]).some(r=>r.saleId===id)){
     showAlert('برای این فاکتور برگشت از فروش ثبت شده است؛ امکان ویرایش مستقیم وجود ندارد.');
+    return;
+  }
+  if(getSaleAllocatedTotal(id) > 0.01){
+    showAlert('این فاکتور پرداخت/تسویه ثبت‌شده دارد؛ امکان ویرایش مستقیم وجود ندارد.');
+    return;
+  }
+  const chk = getSaleCheckRecord(sale);
+  if(chk && chk.status !== 'pending'){
+    showAlert('چک این فاکتور تسویه یا برگشت شده است؛ امکان ویرایش مستقیم وجود ندارد.');
     return;
   }
   window._editingSale = sale;
@@ -489,7 +497,7 @@ function saveSaleForm(){
   const editSale = window._editingSale;
   if(editSale){
     try {
-      deleteSaleRecord(editSale.id, {silent:true});
+      deleteSaleRecord(editSale.id);
     } catch(e){
       showAlert('❌ ' + e.message);
       return;
@@ -532,9 +540,13 @@ function delSale(id){
 function startEditPurchase(id){
   const pur = DB.purchases.find(p=>p.id===id);
   if(!pur){ showAlert('خرید پیدا نشد'); return; }
-  const hasRet = (DB.purchaseReturns||[]).some(r=>r.purchaseId===id);
-  if(hasRet){
+  if((DB.purchaseReturns||[]).some(r=>r.purchaseId===id)){
     showAlert('برای این خرید برگشت از خرید ثبت شده است؛ امکان ویرایش مستقیم وجود ندارد.');
+    return;
+  }
+  const chk = getPurchaseCheckRecord(pur);
+  if(chk && chk.status !== 'pending'){
+    showAlert('چک این خرید تسویه یا برگشت شده است؛ امکان ویرایش مستقیم وجود ندارد.');
     return;
   }
   window._editingPurchase = pur;
@@ -781,7 +793,7 @@ function saveBuyForm(){
   const editPur = window._editingPurchase;
   if(editPur){
     try {
-      deletePurchaseRecord(editPur.id, {silent:true});
+      deletePurchaseRecord(editPur.id);
     } catch(e){
       showAlert('❌ ' + e.message);
       return;
@@ -834,16 +846,13 @@ function pageAI(){
         </select>
       </div>
     </div>
-    <textarea id="aiText" rows="4" style="margin-top:8px" placeholder="مثال‌ها:
-فروش چکی دیروز به علی رضایی: 5 عدد خودکار 2000 تومان، چک شماره 123456 صیادی 987654 بانک ملی سررسید هفته آینده
-فروش نقدی ۲.۵ کیلوگرم برنج ۸۰۰۰۰ تومان هر کیلو به مشتری رضایی
-چک دریافتنی شماره 987 بانک ملت مبلغ 500000 سررسید ۱۴۰۵/۰۴/۱۰ از علی رضایی"></textarea>
+    <textarea id="aiText" rows="6" style="margin-top:8px;min-height:150px" placeholder="فروش چکی دیروز به علی رضایی: 5 عدد خودکار 2000 تومان، چک شماره 123456 صیادی 987654 بانک ملی سررسید هفته آینده&#10;فروش نقدی ۲.۵ کیلوگرم برنج ۸۰۰۰۰ تومان هر کیلو"></textarea>
     <button style="margin-top:8px" onclick="aiParse()">🔍 تحلیل و استخراج</button>
     <div id="aiOut"></div>
   </div>
   <div class="card">
     <h3>💬 پرسش از AI</h3>
-    <textarea id="aiQ" rows="3" placeholder="مثال: حساب علی رضایی چقدر است؟ / فاکتورهای نسیه باز کدامند؟ / سود این ماه چقدر بود؟"></textarea>
+    <textarea id="aiQ" rows="3" style="min-height:90px" placeholder="حساب علی رضایی چقدر است؟ / فاکتورهای نسیه باز کدامند؟ / سود این ماه چقدر بود؟"></textarea>
     <button class="success" style="margin-top:8px" onclick="aiAsk()">📤 بپرس</button>
     <div id="aiAnswer"></div>
   </div>
@@ -1095,7 +1104,7 @@ function saveCheckForm(){
   render();
 }
 
-// ================== صندوق و بانک (با حذف/اصلاح) ==================
+// ================== صندوق و بانک (با اصلاح ستون‌ها و سند یتیم) ==================
 function pageTreasury(){
   const cash = getAccountBalance('1010');
   const bank = getAccountBalance('1020');
@@ -1108,6 +1117,69 @@ function pageTreasury(){
     entryMap.get(l.entryId).lines.push(l);
   });
   const entries = [...entryMap.values()].sort((a,b)=> b.firstIdx - a.firstIdx);
+
+  const rowsHtml = entries.map(e=>{
+    const lines = e.lines;
+    const src = lines[0].source || '';
+    const desc = lines[0].description || '';
+    const dateJ = gregorianToJalali(e.date);
+
+    let typeLabel = sourceLabel(src);
+    let location = '';
+    let amount = 0;
+    let canEdit = false;
+
+    if(src === 'transfer'){
+      canEdit = true;
+      typeLabel = 'انتقال';
+      const cashLine = lines.find(l=>l.accountCode==='1010');
+      const bankLine = lines.find(l=>l.accountCode==='1020');
+      const from = (cashLine && (cashLine.credit||0) > 0) ? 'صندوق' : 'بانک';
+      const to = (cashLine && (cashLine.debit||0) > 0) ? 'صندوق' : 'بانک';
+      location = `${from} ← ${to}`;
+      amount = (cashLine && (cashLine.debit||cashLine.credit)) || (bankLine && (bankLine.debit||bankLine.credit)) || 0;
+    } else if(src === 'treasury'){
+      canEdit = true;
+      const info = getTreasuryEntryInfo(e.entryId);
+      typeLabel = info && info.mode === 'in' ? 'دریافت' : 'پرداخت';
+      location = info && info.account === 'bank' ? 'بانک' : 'صندوق';
+      amount = info ? info.amount : 0;
+    } else {
+      const hasCash = lines.some(l=>l.accountCode==='1010');
+      const hasBank = lines.some(l=>l.accountCode==='1020');
+      location = hasCash && hasBank ? 'صندوق / بانک' : (hasCash ? 'صندوق' : 'بانک');
+      const accLine = lines.find(l=>l.accountCode==='1010') || lines.find(l=>l.accountCode==='1020');
+      amount = accLine ? (accLine.debit || accLine.credit || 0) : 0;
+    }
+
+    const blockReason = getJournalDeleteBlockReason(e.entryId);
+    const canDelete = !blockReason;
+
+    let invoiceBtn = '';
+    if(src === 'sale'){
+      const sale = getSaleByJournal(e.entryId, desc);
+      if(sale) invoiceBtn = `<button class="sm ghost" onclick="openInvoiceModal('sale','${sale.id}')" title="مشاهده فاکتور">🧾</button>`;
+    } else if(src === 'purchase'){
+      const pur = getPurchaseByJournal(e.entryId, desc);
+      if(pur) invoiceBtn = `<button class="sm ghost" onclick="openInvoiceModal('purchase','${pur.id}')" title="مشاهده فاکتور">🧾</button>`;
+    }
+    const isOrphanSalePurchase = (src==='sale' || src==='purchase') && !invoiceBtn;
+
+    return `<tr>
+      <td>${dateJ}</td>
+      <td>${esc(typeLabel)}${isOrphanSalePurchase?'<br><span class="badge bg-warning">سند یتیم</span>':''}</td>
+      <td>${esc(location)}</td>
+      <td style="text-align:right !important">${esc(desc)}</td>
+      <td class="num">${fmt(amount)}</td>
+      <td>
+        <div style="display:flex;gap:4px;justify-content:center;flex-wrap:wrap">
+          ${invoiceBtn}
+          ${canEdit?`<button class="sm ghost" onclick="startEditTreasury('${e.entryId}')" title="اصلاح">✏️</button>`:''}
+          ${canDelete?`<button class="sm danger" onclick="confirmDeleteTreasuryEntry('${e.entryId}')" title="حذف">🗑</button>`:''}
+        </div>
+      </td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="6" class="muted">گردشی ثبت نشده</td></tr>';
 
   const isEdit = !!window._editingTreasuryEntryId;
   return `
@@ -1161,28 +1233,23 @@ function pageTreasury(){
 
   <div class="card"><h3>گردش صندوق و بانک</h3>
     <table>
-      <thead><tr><th>تاریخ</th><th>محل</th><th>شرح</th><th>بدهکار</th><th>بستانکار</th><th>عملیات</th></tr></thead>
-      <tbody>
-      ${entries.map(e=>{
-        const accounts = e.lines.map(l=>l.accountCode==='1010'?'صندوق':'بانک').filter((v,i,a)=>a.indexOf(v)===i).join(' / ');
-        const dr = e.lines.reduce((a,l)=>a+(l.debit||0),0);
-        const cr = e.lines.reduce((a,l)=>a+(l.credit||0),0);
-        const canEdit = ['treasury','transfer'].includes(e.lines[0].source);
-        return `<tr>
-          <td>${gregorianToJalali(e.date)}</td>
-          <td>${accounts}</td>
-          <td>${esc(e.lines[0].description||'')}</td>
-          <td class="num">${dr?fmt(dr):''}</td>
-          <td class="num">${cr?fmt(cr):''}</td>
-          <td>
-            <div style="display:flex;gap:4px;justify-content:center">
-              ${canEdit ? `<button class="sm ghost" onclick="startEditTreasury('${e.entryId}')">✏️</button>` : ''}
-              <button class="sm danger" onclick="confirmDeleteTreasuryEntry('${e.entryId}')">🗑</button>
-            </div>
-          </td>
-        </tr>`;
-      }).join('') || '<tr><td colspan="6" class="muted">گردشی ثبت نشده</td></tr>'}
-      </tbody>
+      <colgroup>
+        <col style="width:15%">
+        <col style="width:12%">
+        <col style="width:17%">
+        <col style="width:24%">
+        <col style="width:15%">
+        <col style="width:17%">
+      </colgroup>
+      <thead><tr>
+        <th>تاریخ</th>
+        <th>نوع</th>
+        <th>محل</th>
+        <th>شرح</th>
+        <th>مبلغ</th>
+        <th>عملیات</th>
+      </tr></thead>
+      <tbody>${rowsHtml}</tbody>
     </table>
   </div>`;
 }
@@ -1241,6 +1308,11 @@ function cancelEditTreasury(){
   render();
 }
 function confirmDeleteTreasuryEntry(entryId){
+  const reason = getJournalDeleteBlockReason(entryId);
+  if(reason){
+    showAlert('امکان حذف این سند وجود ندارد:\n' + reason);
+    return;
+  }
   showConfirm('این سند حذف شود؟ اثر آن روی صندوق/بانک برگشت داده می‌شود.', ()=>{
     try {
       deleteJournalEntry(entryId);
@@ -1258,28 +1330,33 @@ function saveTreasuryForm(){
   const description = document.getElementById('trDesc').value.trim();
   if(!amount || amount <= 0){ showAlert('مبلغ را وارد کنید'); return; }
 
-  const editId = window._editingTreasuryEntryId;
-  if(editId){
-    try { deleteJournalEntry(editId); } catch(e){ showAlert('❌ '+e.message); return; }
-    window._editingTreasuryEntryId = null;
-  }
-
+  let from='cash', to='bank', account='cash', partyType='other', partyId=null;
   if(mode === 'transfer'){
-    const from = document.getElementById('trFrom').value;
-    const to = document.getElementById('trTo').value;
+    from = document.getElementById('trFrom').value;
+    to = document.getElementById('trTo').value;
     if(from === to){ showAlert('مبدأ و مقصد نباید یکسان باشند'); return; }
-    postTransfer({date, from, to, amount, description});
   } else {
-    const account = document.getElementById('trAccount').value;
-    const partyType = document.getElementById('trPartyType').value;
-    let partyId = null;
+    account = document.getElementById('trAccount').value;
+    partyType = document.getElementById('trPartyType').value;
     if(partyType !== 'other'){
       partyId = document.getElementById('trParty').value || null;
       if(!partyId){ showAlert('طرف حساب را انتخاب کنید'); return; }
     }
-    postTreasury({date, direction: mode, account, amount, partyType, partyId, description});
+  }
+
+  const editId = window._editingTreasuryEntryId;
+  if(editId){
+    try { deleteJournalEntry(editId); }
+    catch(e){ showAlert('❌ ' + e.message); return; }
+    window._editingTreasuryEntryId = null;
+  }
+
+  if(mode === 'transfer'){
+    postTransfer({date, from, to, amount, description});
+  } else {
+    const eid = postTreasury({date, direction: mode, account, amount, partyType, partyId, description});
     if(mode === 'in' && partyType === 'customer' && partyId && document.getElementById('trAlloc')?.checked){
-      allocateCustomerPayment(partyId, amount, 'treasury', null, date, description || 'دریافت از مشتری');
+      allocateCustomerPayment(partyId, amount, 'treasury', eid, date, description || 'دریافت از مشتری');
     }
   }
   showAlert(editId ? '✅ سند اصلاح شد' : '✅ ثبت شد');
@@ -1338,26 +1415,40 @@ function renderJournalList(){
       dr += l.debit||0; cr += l.credit||0;
       const party = l.subsidiaryType ? partyName(l.subsidiaryType,l.subsidiaryId) : '';
       return `<tr>
-        <td>${ACCOUNT_NAMES[l.accountCode] || l.accountCode}${party?` <span class="muted">(${esc(party)})</span>`:''}</td>
+        <td style="text-align:right !important">${ACCOUNT_NAMES[l.accountCode] || l.accountCode}${party?` <span class="muted">(${esc(party)})</span>`:''}</td>
         <td class="num">${l.debit?fmt(l.debit):''}</td>
         <td class="num">${l.credit?fmt(l.credit):''}</td>
       </tr>`;
     }).join('');
-    const deletable = !['sale','purchase','sale_return','purchase_return'].includes(e.source);
+    const canDelete = !getJournalDeleteBlockReason(e.entryId);
+    const blockReason = getJournalDeleteBlockReason(e.entryId);
     return `<div class="journal-entry">
       <div class="journal-head">
         <span><b>${gregorianToJalali(e.date)}</b> — ${esc(e.description||'')}</span>
         <div style="display:flex;gap:6px;align-items:center">
           <span class="badge bg-info">${esc(sourceLabel(e.source))}</span>
-          ${deletable ? `<button class="sm danger" onclick="confirmDeleteJournal('${e.entryId}')">🗑</button>` : ''}
+          ${canDelete?`<button class="sm danger" onclick="confirmDeleteJournal('${e.entryId}')" title="حذف سند">🗑</button>`:(blockReason?`<span class="badge bg-warning" title="${esc(blockReason)}">🔒</span>`:'')}
         </div>
       </div>
-      <table><thead><tr><th>حساب</th><th>بدهکار</th><th>بستانکار</th></tr></thead><tbody>${rows}</tbody>
-      <tfoot><tr style="font-weight:700"><td>جمع</td><td class="num">${fmt(dr)}</td><td class="num">${fmt(cr)}</td></tr></tfoot></table>
+      <table>
+        <colgroup>
+          <col style="width:56%">
+          <col style="width:22%">
+          <col style="width:22%">
+        </colgroup>
+        <thead><tr><th>حساب</th><th>بدهکار</th><th>بستانکار</th></tr></thead>
+        <tbody>${rows}</tbody>
+        <tfoot><tr style="font-weight:700"><td>جمع</td><td class="num">${fmt(dr)}</td><td class="num">${fmt(cr)}</td></tr></tfoot>
+      </table>
     </div>`;
   }).join('');
 }
 function confirmDeleteJournal(entryId){
+  const reason = getJournalDeleteBlockReason(entryId);
+  if(reason){
+    showAlert('امکان حذف این سند وجود ندارد:\n' + reason);
+    return;
+  }
   showConfirm('این سند روزنامه حذف شود؟', ()=>{
     try {
       deleteJournalEntry(entryId);
@@ -1561,6 +1652,12 @@ function pageLedger(){
   return `
   <div class="card"><h3>📚 دفتر کل</h3>
     <table>
+      <colgroup>
+        <col style="width:16%">
+        <col style="width:44%">
+        <col style="width:20%">
+        <col style="width:20%">
+      </colgroup>
       <thead><tr><th>کد</th><th>نام حساب</th><th>بدهکار</th><th>بستانکار</th></tr></thead>
       <tbody>
       ${tb.rows.map(r=>`<tr>
@@ -1579,6 +1676,11 @@ function pageTrial(){
   return `
   <div class="card"><h3>⚖️ تراز آزمایشی</h3>
     <table>
+      <colgroup>
+        <col style="width:44%">
+        <col style="width:28%">
+        <col style="width:28%">
+      </colgroup>
       <thead><tr><th>حساب</th><th>بدهکار</th><th>بستانکار</th></tr></thead>
       <tbody>
       ${tb.rows.filter(r=>r.dr||r.cr).map(r=>`<tr>

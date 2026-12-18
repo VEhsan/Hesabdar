@@ -348,6 +348,82 @@ function recordPurchase(pur){
   save();
 }
 
+// ================== یافتن چک مرتبط با فاکتور ==================
+function getSaleCheckRecord(sale){
+  if(!sale || sale.payment !== 'check') return null;
+  if(sale.checkId){
+    const c = DB.checks.find(x=>x.id===sale.checkId);
+    if(c) return c;
+  }
+  if(sale.checkInfo && sale.checkInfo.number){
+    const c = DB.checks.find(x=>x.number===sale.checkInfo.number && x.type==='receivable' && x.amount===sale.total);
+    if(c) return c;
+  }
+  return DB.checks.find(x=>x.number==='چک فروش-'+(sale.no||'') && x.type==='receivable') || null;
+}
+function getPurchaseCheckRecord(pur){
+  if(!pur || pur.payment !== 'check') return null;
+  if(pur.checkId){
+    const c = DB.checks.find(x=>x.id===pur.checkId);
+    if(c) return c;
+  }
+  if(pur.checkInfo && pur.checkInfo.number){
+    const c = DB.checks.find(x=>x.number===pur.checkInfo.number && x.type==='payable' && x.amount===pur.total);
+    if(c) return c;
+  }
+  return DB.checks.find(x=>x.number==='چک خرید-'+(pur.no||'') && x.type==='payable') || null;
+}
+
+// ================== یافتن فاکتور از روی سند حسابداری ==================
+function getSaleByJournal(entryId, desc){
+  let sale = DB.sales.find(s=>s.journalEntryId===entryId);
+  if(sale) return sale;
+  const m = String(desc||'').match(/فروش\s*#(\d+)/);
+  if(m){
+    const no = Number(m[1]);
+    sale = DB.sales.find(s=>Number(s.no)===no);
+    if(sale) return sale;
+  }
+  return null;
+}
+function getPurchaseByJournal(entryId, desc){
+  let pur = DB.purchases.find(p=>p.journalEntryId===entryId);
+  if(pur) return pur;
+  const m = String(desc||'').match(/خرید\s*#(\d+)/);
+  if(m){
+    const no = Number(m[1]);
+    pur = DB.purchases.find(p=>Number(p.no)===no);
+    if(pur) return pur;
+  }
+  return null;
+}
+
+// ================== دلیل ممنوعیت حذف سند ==================
+function getJournalDeleteBlockReason(entryId){
+  const lines = DB.journal.filter(l=>l.entryId===entryId);
+  if(!lines.length) return 'سند پیدا نشد';
+  const src = lines[0].source;
+  const desc = lines[0].description || '';
+
+  if(src === 'sale'){
+    if(getSaleByJournal(entryId, desc))
+      return 'این سند مربوط به فاکتور فروش است؛ از صفحهٔ فروش حذف یا ویرایش کنید.';
+  }
+  if(src === 'purchase'){
+    if(getPurchaseByJournal(entryId, desc))
+      return 'این سند مربوط به فاکتور خرید است؛ از صفحهٔ خرید حذف یا ویرایش کنید.';
+  }
+  if(src === 'sale_return'){
+    const exists = (DB.saleReturns||[]).some(r=> r.saleNo && desc.includes('#'+r.saleNo));
+    if(exists) return 'این سند مربوط به برگشت از فروش است؛ امکان حذف مستقیم وجود ندارد.';
+  }
+  if(src === 'purchase_return'){
+    const exists = (DB.purchaseReturns||[]).some(r=> r.purchaseNo && desc.includes('#'+r.purchaseNo));
+    if(exists) return 'این سند مربوط به برگشت از خرید است؛ امکان حذف مستقیم وجود ندارد.';
+  }
+  return null;
+}
+
 // ================== حذف / اصلاح فروش و خرید ==================
 function recalcProductCost(prodId){
   const prod = DB.products.find(p=>p.id===prodId);
@@ -364,33 +440,34 @@ function recalcProductCost(prodId){
   if(totalQty > 0) prod.cost = totalCost / totalQty;
 }
 
-function deleteSaleRecord(saleId, opts){
-  opts = opts || {};
+function deleteSaleRecord(saleId){
   const sale = DB.sales.find(s=>s.id===saleId);
   if(!sale) return;
-  if(!opts.silent){
-    const rets = (DB.saleReturns||[]).filter(r=>r.saleId===saleId);
-    if(rets.length){
-      throw new Error('برای این فاکتور برگشت از فروش ثبت شده است؛ امکان حذف/ویرایش مستقیم وجود ندارد.');
-    }
-  }
+
+  const rets = (DB.saleReturns||[]).filter(r=>r.saleId===saleId);
+  if(rets.length) throw new Error('برای این فاکتور برگشت از فروش ثبت شده است؛ امکان حذف/ویرایش مستقیم وجود ندارد.');
+
+  if(getSaleAllocatedTotal(saleId) > 0.01)
+    throw new Error('این فاکتور پرداخت/تسویه ثبت‌شده دارد؛ امکان حذف/ویرایش مستقیم وجود ندارد.');
+
+  const chk = getSaleCheckRecord(sale);
+  if(chk && chk.status !== 'pending')
+    throw new Error('چک این فاکتور قبلاً تسویه یا برگشت شده است؛ امکان حذف/ویرایش مستقیم وجود ندارد.');
 
   const eids = new Set();
   if(sale.journalEntryId) eids.add(sale.journalEntryId);
   DB.journal.forEach(l=>{
-    if(l.source==='sale' && l.description==='فروش #'+(sale.no||'')) eids.add(l.entryId);
+    if(l.source==='sale'){
+      if(sale.journalEntryId && l.entryId===sale.journalEntryId) eids.add(l.entryId);
+      else if(l.description==='فروش #'+(sale.no||'')) eids.add(l.entryId);
+    }
   });
   if(eids.size){
     DB.journal = DB.journal.filter(l=>!eids.has(l.entryId));
   }
 
-  if(sale.payment==='check'){
-    DB.checks = DB.checks.filter(c=>{
-      if(sale.checkId && c.id===sale.checkId && c.status==='pending') return false;
-      if(c.number === 'چک فروش-'+(sale.no||'') && c.status==='pending') return false;
-      if(sale.checkInfo && c.number===sale.checkInfo.number && c.status==='pending' && c.amount===sale.total && c.date===sale.date) return false;
-      return true;
-    });
+  if(chk && chk.status==='pending'){
+    DB.checks = DB.checks.filter(c=>c.id!==chk.id);
   }
 
   (sale.items||[]).forEach(it=>{
@@ -403,33 +480,31 @@ function deleteSaleRecord(saleId, opts){
   save();
 }
 
-function deletePurchaseRecord(purId, opts){
-  opts = opts || {};
+function deletePurchaseRecord(purId){
   const pur = DB.purchases.find(p=>p.id===purId);
   if(!pur) return;
-  if(!opts.silent){
-    const rets = (DB.purchaseReturns||[]).filter(r=>r.purchaseId===purId);
-    if(rets.length){
-      throw new Error('برای این خرید برگشت از خرید ثبت شده است؛ امکان حذف/ویرایش مستقیم وجود ندارد.');
-    }
-  }
+
+  const rets = (DB.purchaseReturns||[]).filter(r=>r.purchaseId===purId);
+  if(rets.length) throw new Error('برای این خرید برگشت از خرید ثبت شده است؛ امکان حذف/ویرایش مستقیم وجود ندارد.');
+
+  const chk = getPurchaseCheckRecord(pur);
+  if(chk && chk.status !== 'pending')
+    throw new Error('چک این خرید قبلاً تسویه یا برگشت شده است؛ امکان حذف/ویرایش مستقیم وجود ندارد.');
 
   const eids = new Set();
   if(pur.journalEntryId) eids.add(pur.journalEntryId);
   DB.journal.forEach(l=>{
-    if(l.source==='purchase' && l.description==='خرید #'+(pur.no||'')) eids.add(l.entryId);
+    if(l.source==='purchase'){
+      if(pur.journalEntryId && l.entryId===pur.journalEntryId) eids.add(l.entryId);
+      else if(l.description==='خرید #'+(pur.no||'')) eids.add(l.entryId);
+    }
   });
   if(eids.size){
     DB.journal = DB.journal.filter(l=>!eids.has(l.entryId));
   }
 
-  if(pur.payment==='check'){
-    DB.checks = DB.checks.filter(c=>{
-      if(pur.checkId && c.id===pur.checkId && c.status==='pending') return false;
-      if(c.number === 'چک خرید-'+(pur.no||'') && c.status==='pending') return false;
-      if(pur.checkInfo && c.number===pur.checkInfo.number && c.status==='pending' && c.amount===pur.total && c.date===pur.date) return false;
-      return true;
-    });
+  if(chk && chk.status==='pending'){
+    DB.checks = DB.checks.filter(c=>c.id!==chk.id);
   }
 
   const prodIds = new Set();
@@ -578,28 +653,49 @@ function postTransfer(tx){
 function deleteJournalEntry(entryId){
   const lines = DB.journal.filter(l=>l.entryId===entryId);
   if(!lines.length) return;
+  const block = getJournalDeleteBlockReason(entryId);
+  if(block) throw new Error(block);
+
   const src = lines[0].source;
-  if(src === 'sale' || src === 'purchase'){
-    throw new Error('برای حذف فاکتور فروش یا خرید، از صفحهٔ فروش یا خرید استفاده کنید.');
-  }
-  if(src === 'sale_return' || src === 'purchase_return'){
-    throw new Error('برای حذف برگشت از فروش/خرید، امکان حذف مستقیم سند وجود ندارد.');
-  }
+  const desc = lines[0].description || '';
+  const date = lines[0].date || todayISO();
+
   if(src === 'settle_invoice'){
-    const amtLine = lines.find(l=>l.accountCode==='1031');
-    const amt = amtLine ? (amtLine.credit||amtLine.debit) : 0;
-    const date = lines[0].date;
-    const idx = (DB.allocations||[]).findIndex(a=>a.sourceType==='settle' && a.amount===amt && a.date===date);
-    if(idx !== -1) DB.allocations.splice(idx,1);
-  }
-  if(src === 'check_create'){
-    const desc = lines[0].description || '';
+    const line1031 = lines.find(l=>l.accountCode==='1031');
+    const amt = line1031 ? (line1031.credit||line1031.debit||0) : 0;
+    DB.allocations = (DB.allocations||[]).filter(a=>{
+      if(a.sourceType==='settle' && (a.sourceId===entryId || (!a.sourceId && a.amount===amt && a.date===date))) return false;
+      return true;
+    });
+  } else if(src === 'treasury'){
+    const cashLine = lines.find(l=>l.accountCode==='1010' || l.accountCode==='1020');
+    const amt = cashLine ? (cashLine.debit||cashLine.credit||0) : 0;
+    DB.allocations = (DB.allocations||[]).filter(a=>{
+      if(a.sourceType==='treasury' && (a.sourceId===entryId || (!a.sourceId && a.amount===amt && a.date===date))) return false;
+      return true;
+    });
+  } else if(src === 'check_create'){
     const m = desc.match(/#(.*)/);
     if(m){
       const numTxt = m[1].trim();
       DB.checks = DB.checks.filter(c=>!(c.number===numTxt && c.status==='pending'));
     }
+  } else if(src === 'check_clear'){
+    const m = desc.match(/#(.*)/);
+    if(m){
+      const numTxt = m[1].trim();
+      const c = DB.checks.find(x=>x.number===numTxt);
+      if(c && c.status==='cleared') c.status = 'pending';
+    }
+  } else if(src === 'check_bounce'){
+    const m = desc.match(/#(.*)/);
+    if(m){
+      const numTxt = m[1].trim();
+      const c = DB.checks.find(x=>x.number===numTxt);
+      if(c && c.status==='bounced') c.status = 'pending';
+    }
   }
+
   DB.journal = DB.journal.filter(l=>l.entryId!==entryId);
   save();
 }
@@ -694,10 +790,10 @@ function settleSaleInvoice(saleId, amount, account, date, description){
     {accountCode: accCode, debit: amount, credit: 0, date: date||todayISO()},
     {accountCode:'1031', debit:0, credit:amount, date:date||todayISO(), subsidiaryType:'customer', subsidiaryId:sale.customerId}
   ];
-  addJournalEntry(lines, description || ('تسویه فاکتور ' + (sale.no||'')), 'settle_invoice');
+  const eid = addJournalEntry(lines, description || ('تسویه فاکتور ' + (sale.no||'')), 'settle_invoice');
   const alloc = {
     id: uid(), saleId, amount, date: date||todayISO(),
-    sourceType:'settle', sourceId:null, description: description||''
+    sourceType:'settle', sourceId:eid, description: description||''
   };
   DB.allocations.push(alloc);
   save();
