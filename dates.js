@@ -39,7 +39,9 @@ function j2d(jy,jm,jd){
   return g2d(r.gy,3,r.march) + (jm-1)*31 - div(jm,7)*(jm-7) + jd - 1;
 }
 function d2j(jdn){
-  const gy = d2g(jdn).gy, jy = gy-621, r = jalCal(jy);
+  const gy = d2g(jdn).gy;
+  let jy = gy-621;
+  const r = jalCal(jy);
   const jdn1f = g2d(gy,3,r.march);
   let k = jdn - jdn1f;
   if(k>=0){
@@ -77,7 +79,8 @@ function parseJalaliInputToISO(val){
   const t = toEnDigits(String(val||'').trim()).replace(/-/g,'/');
   if(!t) return '';
   const parts = t.split('/').map(Number);
-  if(parts.length === 3 && parts[0] > 1200){
+  if(parts.length === 3 && parts.every(Number.isInteger) && parts[0] >= 1300 && parts[0] < 1500
+     && parts[1] >= 1 && parts[1] <= 12 && parts[2] >= 1 && parts[2] <= jalaliMonthLength(parts[0], parts[1])){
     try { return jalaliToISO(parts[0], parts[1], parts[2]); } catch(e){ return ''; }
   }
   return '';
@@ -136,18 +139,28 @@ function relativeDueLabel(dueDate){
 }
 
 function resolvePersianDate(text){
-  const t = toEnDigits(String(text||'').trim());
+  const t = toEnDigits(String(text||'').trim()).replace(/ي/g,'ی').replace(/ك/g,'ک');
   const today = new Date();
   let d = new Date(today.getFullYear(), today.getMonth(), today.getDate());
 
   let m = t.match(/(13\d{2}|14\d{2})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
   if(m){
-    const iso = jalaliToISO(parseInt(m[1]), parseInt(m[2]), parseInt(m[3]));
+    const iso = parseJalaliInputToISO(`${m[1]}/${m[2]}/${m[3]}`);
+    if(!iso) return {gregorian: dateToISO(d), jalali: gregorianToJalali(dateToISO(d)), source: m[0], unknown: true};
     return {gregorian: iso, jalali: gregorianToJalali(iso), source: m[0]};
   }
   m = t.match(/(20\d{2})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
   if(m){
     const iso = `${m[1]}-${String(m[2]).padStart(2,'0')}-${String(m[3]).padStart(2,'0')}`;
+    return {gregorian: iso, jalali: gregorianToJalali(iso), source: m[0]};
+  }
+  m = t.match(/(\d+)\s*(روز|هفته|ماه|سال)\s*(دیگر|دیگه|بعد|آینده|پیش|گذشته|قبل)/);
+  if(m){
+    const n = parseInt(m[1]);
+    const unit = m[2]==='هفته'?7 : m[2]==='ماه'?30 : m[2]==='سال'?365 : 1;
+    const sign = (m[3]==='پیش'||m[3]==='گذشته'||m[3]==='قبل') ? -1 : 1;
+    d.setDate(d.getDate() + n*unit*sign);
+    const iso = dateToISO(d);
     return {gregorian: iso, jalali: gregorianToJalali(iso), source: m[0]};
   }
   const kw = [
@@ -162,15 +175,25 @@ function resolvePersianDate(text){
       return {gregorian: iso, jalali: gregorianToJalali(iso), source: k};
     }
   }
-  m = t.match(/(\d+)\s*(روز|هفته|ماه|سال)\s*(دیگر|بعد|آینده|پیش|گذشته|قبل)/);
+  const months = ['فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
+  m = t.match(new RegExp('(\\d{1,2})\\s*(?:ام\\s*)?('+months.join('|')+')(?![آ-ی])(?:\\s*ماه)?(?:\\s*(1[34]\\d\\d))?'));
   if(m){
-    const n = parseInt(m[1]);
-    const unit = m[2]==='هفته'?7 : m[2]==='ماه'?30 : m[2]==='سال'?365 : 1;
-    const sign = (m[3]==='پیش'||m[3]==='گذشته'||m[3]==='قبل') ? -1 : 1;
-    d.setDate(d.getDate() + n*unit*sign);
+    const jy = m[3] ? +m[3] : +todayJalali().split('/')[0];
+    const iso = parseJalaliInputToISO(`${jy}/${months.indexOf(m[2])+1}/${m[1]}`);
+    if(iso) return {gregorian: iso, jalali: gregorianToJalali(iso), source: m[0]};
+  }
+  const flat = t.replace(/[\s\u200c]/g,'');
+  const week = [['پنجشنبه',4],['چهارشنبه',3],['سهشنبه',2],['دوشنبه',1],['یکشنبه',0],['شنبه',6],['جمعه',5]];
+  const day = week.find(([k])=>flat.includes(k));
+  if(day){
+    const past = /پیش|گذشته|قبل/.test(t);
+    let diff = (day[1] - d.getDay() + 7) % 7;
+    if(past) diff = diff === 0 ? -7 : diff - 7;
+    else if(diff === 0 && /بعد|آینده/.test(t)) diff = 7;
+    d.setDate(d.getDate()+diff);
     const iso = dateToISO(d);
-    return {gregorian: iso, jalali: gregorianToJalali(iso), source: m[0]};
+    return {gregorian: iso, jalali: gregorianToJalali(iso), source: day[0]};
   }
   const iso = dateToISO(d);
-  return {gregorian: iso, jalali: gregorianToJalali(iso), source: 'امروز'};
+  return {gregorian: iso, jalali: gregorianToJalali(iso), source: 'امروز', unknown: !!t && !t.includes('امروز')};
 }

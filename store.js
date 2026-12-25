@@ -15,7 +15,22 @@ let DB = JSON.parse(
 });
 DB.settings = Object.assign({}, DEFAULT_SETTINGS, DB.settings || {});
 if(!Array.isArray(DB.settings.modelsCache)) DB.settings.modelsCache = [];
-function save(){ localStorage.setItem(DB_KEY, JSON.stringify(DB)); }
+function save(){
+  try { localStorage.setItem(DB_KEY, JSON.stringify(DB)); }
+  catch(e){ alert('❌ ذخیره نشد! حافظهٔ مرورگر پر یا غیرفعال است. فوراً پشتیبان بگیرید.'); throw e; }
+}
+// ردیف‌هایی که دستی تایپ شده‌اند به کالا وصل می‌شوند تا انبار و بهای تمام‌شده درست بماند
+function linkProducts(items, isSale){
+  return (items||[]).map(it=>{
+    if(it.productId || !it.description) return it;
+    let p = DB.products.find(x=>x.name===it.description);
+    if(!p){
+      p = {id:uid(), name:it.description, unit:it.unit||'عدد', price:it.price||0, cost:isSale?0:(it.price||0), stock:0};
+      DB.products.push(p);
+    }
+    return {...it, productId:p.id};
+  });
+}
 
 const ACCOUNT_NAMES = {
   '1010':'صندوق',
@@ -147,25 +162,25 @@ function partyName(type,id){
 function customerBalance(cid){
   let dr=0, cr=0;
   DB.journal.forEach(l=>{
-    if(l.subsidiaryType==='customer' && l.subsidiaryId===cid){ dr+=l.debit||0; cr+=l.credit||0; }
+    if(l.accountCode==='1031' && l.subsidiaryType==='customer' && l.subsidiaryId===cid){ dr+=l.debit||0; cr+=l.credit||0; }
   });
   return dr - cr;
 }
 function supplierBalance(sid){
   let dr=0, cr=0;
   DB.journal.forEach(l=>{
-    if(l.subsidiaryType==='supplier' && l.subsidiaryId===sid){ dr+=l.debit||0; cr+=l.credit||0; }
+    if(l.accountCode==='2011' && l.subsidiaryType==='supplier' && l.subsidiaryId===sid){ dr+=l.debit||0; cr+=l.credit||0; }
   });
   return cr - dr;
 }
 
 // ================== ثبت سند ==================
-function addJournalEntry(lines, desc, source){
+function addJournalEntry(lines, desc, source, ref){
   const eid = uid();
   lines.forEach(l=>{
     DB.journal.push({
       id: uid(), entryId: eid, date: l.date || todayISO(),
-      description: desc, source, accountCode: l.accountCode,
+      description: desc, source, ref: ref||null, accountCode: l.accountCode,
       subsidiaryType: l.subsidiaryType || null,
       subsidiaryId: l.subsidiaryId || null,
       debit: l.debit || 0, credit: l.credit || 0
@@ -191,7 +206,7 @@ function recordSale(sale){
   const applyVat = sale.applyVat !== false;
   const cashAccount = sale.cashAccount === 'bank' ? 'bank' : 'cash';
 
-  const saleItems = (sale.items||[]).map(it=>{
+  const saleItems = linkProducts(sale.items, true).map(it=>{
     const prod = DB.products.find(p=>p.id===it.productId);
     return {
       ...it,
@@ -275,7 +290,7 @@ function recordPurchase(pur){
   const applyVat = pur.applyVat !== false;
   const cashAccount = pur.cashAccount === 'bank' ? 'bank' : 'cash';
 
-  const purItems = (pur.items||[]).map(it=>{
+  const purItems = linkProducts(pur.items, false).map(it=>{
     const prod = DB.products.find(p=>p.id===it.productId);
     return {
       ...it,
@@ -309,9 +324,9 @@ function recordPurchase(pur){
     const prod = DB.products.find(p=>p.id===it.productId);
     if(prod){
       const oldQty = prod.stock||0, oldCost = prod.cost||0;
-      const newQty = oldQty + it.qty;
-      if(newQty>0) prod.cost = (oldQty*oldCost + it.qty*it.price)/newQty;
-      prod.stock = newQty;
+      const base = Math.max(oldQty, 0);
+      if(base + it.qty > 0) prod.cost = (base*oldCost + it.qty*it.price)/(base + it.qty);
+      prod.stock = oldQty + it.qty;
     }
   });
 
@@ -398,6 +413,18 @@ function getPurchaseByJournal(entryId, desc){
   return null;
 }
 
+// ================== چک مربوط به یک سند ==================
+function findCheckForEntry(lines){
+  const l = lines[0];
+  if(l.ref) return DB.checks.find(c=>c.id===l.ref) || null;
+  const num = ((l.description||'').match(/#(.*)/)||[])[1];
+  if(num === undefined) return null;
+  const want = l.source==='check_clear' ? 'cleared' : l.source==='check_bounce' ? 'bounced' : 'pending';
+  const amt = l.debit||l.credit||0;
+  const same = DB.checks.filter(c=>c.number===num.trim() && c.amount===amt);
+  return same.find(c=>c.status===want) || same[0] || null;
+}
+
 // ================== دلیل ممنوعیت حذف سند ==================
 function getJournalDeleteBlockReason(entryId){
   const lines = DB.journal.filter(l=>l.entryId===entryId);
@@ -414,32 +441,21 @@ function getJournalDeleteBlockReason(entryId){
       return 'این سند مربوط به فاکتور خرید است؛ از صفحهٔ خرید حذف یا ویرایش کنید.';
   }
   if(src === 'sale_return'){
-    const exists = (DB.saleReturns||[]).some(r=> r.saleNo && desc.includes('#'+r.saleNo));
+    const exists = (DB.saleReturns||[]).some(r=> r.saleNo && new RegExp('#\\s*'+r.saleNo+'(?!\\d)').test(desc));
     if(exists) return 'این سند مربوط به برگشت از فروش است؛ امکان حذف مستقیم وجود ندارد.';
   }
   if(src === 'purchase_return'){
-    const exists = (DB.purchaseReturns||[]).some(r=> r.purchaseNo && desc.includes('#'+r.purchaseNo));
+    const exists = (DB.purchaseReturns||[]).some(r=> r.purchaseNo && new RegExp('#\\s*'+r.purchaseNo+'(?!\\d)').test(desc));
     if(exists) return 'این سند مربوط به برگشت از خرید است؛ امکان حذف مستقیم وجود ندارد.';
+  }
+  if(src === 'check_create'){
+    const c = findCheckForEntry(lines);
+    if(c && c.status !== 'pending') return 'این چک تسویه یا برگشت شده است؛ اول سند تسویه/برگشت آن را حذف کنید.';
   }
   return null;
 }
 
 // ================== حذف / اصلاح فروش و خرید ==================
-function recalcProductCost(prodId){
-  const prod = DB.products.find(p=>p.id===prodId);
-  if(!prod) return;
-  let totalQty = 0, totalCost = 0;
-  DB.purchases.forEach(p=>{
-    (p.items||[]).forEach(it=>{
-      if(it.productId===prodId && it.qty>0){
-        totalQty += it.qty;
-        totalCost += it.qty * (it.price||0);
-      }
-    });
-  });
-  if(totalQty > 0) prod.cost = totalCost / totalQty;
-}
-
 function deleteSaleRecord(saleId){
   const sale = DB.sales.find(s=>s.id===saleId);
   if(!sale) return;
@@ -507,17 +523,18 @@ function deletePurchaseRecord(purId){
     DB.checks = DB.checks.filter(c=>c.id!==chk.id);
   }
 
-  const prodIds = new Set();
   (pur.items||[]).forEach(it=>{
     const prod = DB.products.find(p=>p.id===it.productId);
-    if(prod){
-      prod.stock = (prod.stock||0) - (it.qty||0);
-      prodIds.add(prod.id);
+    if(!prod) return;
+    const stock = prod.stock||0, left = stock - (it.qty||0);
+    if(left > 0){
+      const c = (stock*(prod.cost||0) - (it.qty||0)*(it.price||0))/left;
+      if(c > 0) prod.cost = c;
     }
+    prod.stock = left;
   });
 
   DB.purchases = DB.purchases.filter(p=>p.id!==purId);
-  prodIds.forEach(pid=>recalcProductCost(pid));
   save();
 }
 
@@ -554,7 +571,7 @@ function addManualCheck(data){
     }
   }
   DB.checks.push(check);
-  addJournalEntry(lines, 'ثبت چک #'+check.number, 'check_create');
+  addJournalEntry(lines, 'ثبت چک #'+check.number, 'check_create', check.id);
   save();
   return check;
 }
@@ -576,7 +593,7 @@ function clearCheck(cid){
       {accountCode:'1041', debit:0, credit:c.amount, date:todayISO()}
     ];
   }
-  addJournalEntry(lines, 'تسویه چک #'+c.number, 'check_clear');
+  addJournalEntry(lines, 'تسویه چک #'+c.number, 'check_clear', c.id);
   save(); render();
 }
 
@@ -584,6 +601,7 @@ function bounceCheck(cid){
   const c = DB.checks.find(x=>x.id===cid);
   if(!c || c.status!=='pending') return;
   c.status = 'bounced';
+  c.removedAllocs = (DB.allocations||[]).filter(a => a.sourceType==='check' && a.sourceId===c.id);
   DB.allocations = (DB.allocations||[]).filter(a => !(a.sourceType==='check' && a.sourceId===c.id));
   const lines = [];
   if(c.type === 'receivable'){
@@ -601,7 +619,7 @@ function bounceCheck(cid){
       lines.push({accountCode:'5900', debit:0, credit:c.amount, date:todayISO()});
     }
   }
-  addJournalEntry(lines, 'برگشت چک #'+c.number, 'check_bounce');
+  addJournalEntry(lines, 'برگشت چک #'+c.number, 'check_bounce', c.id);
   save(); render();
 }
 
@@ -618,7 +636,7 @@ function postTreasury(tx){
     } else if(tx.partyType === 'supplier' && tx.partyId){
       lines.push({accountCode:'2011', debit:0, credit:amount, date, subsidiaryType:'supplier', subsidiaryId:tx.partyId});
     } else {
-      lines.push({accountCode:'4900', debit:0, credit:amount, date});
+      lines.push({accountCode: tx.partyType==='owner' ? '3000' : '4900', debit:0, credit:amount, date});
     }
   } else {
     if(tx.partyType === 'supplier' && tx.partyId){
@@ -626,7 +644,7 @@ function postTreasury(tx){
     } else if(tx.partyType === 'customer' && tx.partyId){
       lines.push({accountCode:'1031', debit:amount, credit:0, date, subsidiaryType:'customer', subsidiaryId:tx.partyId});
     } else {
-      lines.push({accountCode:'5900', debit:amount, credit:0, date});
+      lines.push({accountCode: tx.partyType==='owner' ? '3000' : '5900', debit:amount, credit:0, date});
     }
     lines.push({accountCode:cashAcc, debit:0, credit:amount, date});
   }
@@ -674,25 +692,17 @@ function deleteJournalEntry(entryId){
       if(a.sourceType==='treasury' && (a.sourceId===entryId || (!a.sourceId && a.amount===amt && a.date===date))) return false;
       return true;
     });
-  } else if(src === 'check_create'){
-    const m = desc.match(/#(.*)/);
-    if(m){
-      const numTxt = m[1].trim();
-      DB.checks = DB.checks.filter(c=>!(c.number===numTxt && c.status==='pending'));
-    }
-  } else if(src === 'check_clear'){
-    const m = desc.match(/#(.*)/);
-    if(m){
-      const numTxt = m[1].trim();
-      const c = DB.checks.find(x=>x.number===numTxt);
-      if(c && c.status==='cleared') c.status = 'pending';
-    }
-  } else if(src === 'check_bounce'){
-    const m = desc.match(/#(.*)/);
-    if(m){
-      const numTxt = m[1].trim();
-      const c = DB.checks.find(x=>x.number===numTxt);
-      if(c && c.status==='bounced') c.status = 'pending';
+  } else if(src === 'check_create' || src === 'check_clear' || src === 'check_bounce'){
+    const c = findCheckForEntry(lines);
+    if(c && src === 'check_create'){
+      DB.checks = DB.checks.filter(x=>x.id!==c.id);
+      DB.allocations = (DB.allocations||[]).filter(a=>!(a.sourceType==='check' && a.sourceId===c.id));
+    } else if(c){
+      c.status = 'pending';
+      if(src === 'check_bounce' && c.removedAllocs){
+        DB.allocations.push(...c.removedAllocs);
+        delete c.removedAllocs;
+      }
     }
   }
 
@@ -725,6 +735,7 @@ function getTreasuryEntryInfo(entryId){
   let partyType = 'other', partyId = null;
   if(otherLine){
     if(otherLine.accountCode==='1031'){ partyType='customer'; partyId=otherLine.subsidiaryId; }
+    else if(otherLine.accountCode==='3000'){ partyType='owner'; }
     else if(otherLine.accountCode==='2011'){ partyType='supplier'; partyId=otherLine.subsidiaryId; }
   }
   return {
@@ -800,6 +811,21 @@ function settleSaleInvoice(saleId, amount, account, date, description){
   return alloc;
 }
 
+// مقدار قبلاً برگشت‌شدهٔ یک ردیف (برگشت‌های قدیمی شمارهٔ ردیف ندارند)
+function returnedQty(list, key, docId, idx, docItems){
+  const src = docItems[idx];
+  const same = x => x.productId === (src.productId||null) && x.description === (src.description||'') && x.price === (src.price||0);
+  let exact = 0, legacy = 0;
+  (list||[]).filter(r=>r[key]===docId).forEach(r=>(r.items||[]).forEach(x=>{
+    if(x.line === idx) exact += x.qty||0;
+    else if(x.line === undefined && same(x)) legacy += x.qty||0;
+  }));
+  docItems.slice(0, idx).forEach(p=>{
+    if(same({productId:p.productId||null, description:p.description||'', price:p.price||0})) legacy -= Math.min(Math.max(legacy,0), p.qty||0);
+  });
+  return exact + Math.max(legacy,0);
+}
+
 // ================== برگشت از فروش ==================
 function processSaleReturn(saleId, qtyByIndex, refundType, reason, dateISO){
   const sale = DB.sales.find(s=>s.id===saleId);
@@ -811,14 +837,14 @@ function processSaleReturn(saleId, qtyByIndex, refundType, reason, dateISO){
   (sale.items||[]).forEach((it, idx)=>{
     const q = qtyByIndex[idx] || 0;
     if(q<=0) return;
-    if(q > (it.qty||0) + 0.0001) throw new Error('مقدار برگشتی بیشتر از فاکتور است: ' + (it.description||''));
+    if(q > (it.qty||0) - returnedQty(DB.saleReturns, 'saleId', saleId, idx, sale.items) + 0.0001) throw new Error('مقدار برگشتی بیشتر از مقدار باقی‌مانده فاکتور است: ' + (it.description||''));
     const gross = q * (it.price||0);
     const costUnit = it.cost != null ? it.cost : (DB.products.find(p=>p.id===it.productId)?.cost||0);
     const costAmt = q * costUnit;
     returnGross += gross;
     cogsReturn += costAmt;
     items.push({
-      productId: it.productId||null, description: it.description||'',
+      line: idx, productId: it.productId||null, description: it.description||'',
       unit: it.unit||'عدد',
       qty:q, price:it.price||0, gross, costUnit, costAmount:costAmt
     });
@@ -829,7 +855,10 @@ function processSaleReturn(saleId, qtyByIndex, refundType, reason, dateISO){
   const netAmount = returnGross - discountShare;
   const vatAmount = netAmount * vatRate;
   const totalAmount = netAmount + vatAmount;
-  const refund = (refundType === 'credit' && sale.customerId) ? 'credit' : 'cash';
+  const refund = (refundType === 'credit' && sale.customerId) ? 'credit' : (refundType === 'bank' ? 'bank' : 'cash');
+  // فاکتور نسیه: فقط بخشی که واقعاً پول گرفته‌ایم نقدی برمی‌گردد
+  const toDebt = refund === 'credit' ? totalAmount
+    : (sale.payment === 'credit' && sale.customerId ? Math.min(totalAmount, saleRemaining(sale)) : 0);
 
   const lines = [
     {accountCode:'4010', debit:netAmount, credit:0, date:dateISO}
@@ -837,10 +866,11 @@ function processSaleReturn(saleId, qtyByIndex, refundType, reason, dateISO){
   if(vatAmount > 0){
     lines.push({accountCode:'2030', debit:vatAmount, credit:0, date:dateISO});
   }
-  if(refund === 'credit'){
-    lines.push({accountCode:'1031', debit:0, credit:totalAmount, date:dateISO, subsidiaryType:'customer', subsidiaryId:sale.customerId});
-  } else {
-    lines.push({accountCode:'1010', debit:0, credit:totalAmount, date:dateISO});
+  if(toDebt > 0){
+    lines.push({accountCode:'1031', debit:0, credit:toDebt, date:dateISO, subsidiaryType:'customer', subsidiaryId:sale.customerId});
+  }
+  if(totalAmount - toDebt > 0.001){
+    lines.push({accountCode: refund==='bank'?'1020':'1010', debit:0, credit:totalAmount - toDebt, date:dateISO});
   }
   if(cogsReturn>0){
     lines.push({accountCode:'1050', debit:cogsReturn, credit:0, date:dateISO});
@@ -873,16 +903,18 @@ function processPurchaseReturn(purchaseId, qtyByIndex, refundType, reason, dateI
   (pur.items||[]).forEach((it, idx)=>{
     const q = qtyByIndex[idx] || 0;
     if(q<=0) return;
-    if(q > (it.qty||0) + 0.0001) throw new Error('مقدار برگشتی بیشتر از خرید است: ' + (it.description||''));
+    if(q > (it.qty||0) - returnedQty(DB.purchaseReturns, 'purchaseId', purchaseId, idx, pur.items) + 0.0001) throw new Error('مقدار برگشتی بیشتر از مقدار باقی‌مانده خرید است: ' + (it.description||''));
     const subtotal = q*(it.price||0);
     retSubtotal += subtotal;
-    items.push({productId:it.productId||null, description:it.description||'', unit:it.unit||'عدد', qty:q, price:it.price||0, subtotal});
+    items.push({line:idx, productId:it.productId||null, description:it.description||'', unit:it.unit||'عدد', qty:q, price:it.price||0, subtotal});
   });
   if(!items.length) throw new Error('هیچ کالایی برای برگشت انتخاب نشده');
 
   const retVat = retSubtotal * vatRate;
   const totalAmount = retSubtotal + retVat;
-  const refund = (refundType === 'credit' && pur.supplierId) ? 'credit' : 'cash';
+  const refund = (refundType === 'credit' && pur.supplierId) ? 'credit' : (refundType === 'bank' ? 'bank' : 'cash');
+  const fromDebt = refund === 'credit' ? totalAmount
+    : (pur.payment === 'credit' && pur.supplierId ? Math.min(totalAmount, Math.max(supplierBalance(pur.supplierId),0)) : 0);
 
   const lines = [
     {accountCode:'1050', debit:0, credit:retSubtotal, date:dateISO}
@@ -890,10 +922,11 @@ function processPurchaseReturn(purchaseId, qtyByIndex, refundType, reason, dateI
   if(retVat > 0){
     lines.push({accountCode:'1060', debit:0, credit:retVat, date:dateISO});
   }
-  if(refund === 'credit'){
-    lines.push({accountCode:'2011', debit:totalAmount, credit:0, date:dateISO, subsidiaryType:'supplier', subsidiaryId:pur.supplierId});
-  } else {
-    lines.push({accountCode:'1010', debit:totalAmount, credit:0, date:dateISO});
+  if(fromDebt > 0){
+    lines.push({accountCode:'2011', debit:fromDebt, credit:0, date:dateISO, subsidiaryType:'supplier', subsidiaryId:pur.supplierId});
+  }
+  if(totalAmount - fromDebt > 0.001){
+    lines.push({accountCode: refund==='bank'?'1020':'1010', debit:totalAmount - fromDebt, credit:0, date:dateISO});
   }
 
   const ret = {

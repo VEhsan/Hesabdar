@@ -19,6 +19,20 @@ function applySettingsUI(){
   document.title = 'حسابداری ' + name;
 }
 
+// تاریخ خالی = امروز؛ تاریخ اشتباه = پیام خطا
+function readDate(id){
+  const raw = document.getElementById(id).value.trim();
+  if(!raw) return todayISO();
+  const iso = parseJalaliInputToISO(raw);
+  if(!iso) showAlert('تاریخ نامعتبر است (نمونه: ۱۴۰۵/۱۰/۰۴)');
+  return iso;
+}
+function badItems(items){
+  if(items.some(i=>!(i.qty>0) || i.price<0)) return 'مقدار باید بیشتر از صفر و قیمت منفی نباشد';
+  if(items.some(i=>!i.productId && (!i.description || i.description.startsWith('—')))) return 'برای هر قلم، کالا یا شرح را وارد کنید';
+  return '';
+}
+
 // ================== رندر صفحات ==================
 function render(){
   applySettingsUI();
@@ -74,6 +88,7 @@ function render(){
   }
   if(page==='journal') renderJournalList();
   if(page==='reports') renderReports();
+  window.onRendered?.(page);
 }
 function go(p){ location.hash = p; }
 window.addEventListener('hashchange', render);
@@ -464,18 +479,20 @@ function saveSaleForm(){
     const qty = num(r.querySelector('.qty-inp').value);
     const price = num(r.querySelector('.price-inp').value);
     const unit = r.querySelector('.unit-sel').value || 'عدد';
-    const desc = r.querySelector('.desc-inp').value || r.querySelector('.prod-sel').options[r.querySelector('.prod-sel').selectedIndex]?.textContent || '';
+    const desc = r.querySelector('.desc-inp').value.trim() || r.querySelector('.prod-sel').options[r.querySelector('.prod-sel').selectedIndex]?.textContent || '';
     if(!pid && !price) return;
     items.push({productId:pid||null, description:desc, unit, qty, price});
   });
   if(!items.length){ showAlert('حداقل یک قلم اضافه کنید'); return; }
+  if(badItems(items)){ showAlert(badItems(items)); return; }
   const payment = document.getElementById('sPay').value;
   const customerId = document.getElementById('sCust').value || null;
   if(payment !== 'cash' && !customerId){
     showAlert('برای فروش نسیه یا چکی، ابتدا یک مشتری انتخاب کنید یا با دکمهٔ + بسازید');
     return;
   }
-  const iso = parseJalaliInputToISO(document.getElementById('sDate').value) || todayISO();
+  const iso = readDate('sDate');
+  if(!iso) return;
   const applyVat = document.getElementById('sApplyVat')?.checked !== false;
   const cashAccount = document.getElementById('sCashAcc')?.value || 'cash';
   let checkInfo = null;
@@ -496,6 +513,10 @@ function saveSaleForm(){
 
   const editSale = window._editingSale;
   if(editSale){
+    items.forEach(it=>{
+      const old = (editSale.items||[]).find(o=>o.productId===it.productId && o.cost!=null);
+      if(old) it.cost = old.cost;
+    });
     try {
       deleteSaleRecord(editSale.id);
     } catch(e){
@@ -760,18 +781,20 @@ function saveBuyForm(){
     const qty = num(r.querySelector('.qty-inp').value);
     const price = num(r.querySelector('.price-inp').value);
     const unit = r.querySelector('.unit-sel').value || 'عدد';
-    const desc = r.querySelector('.desc-inp').value || r.querySelector('.prod-sel').options[r.querySelector('.prod-sel').selectedIndex]?.textContent || '';
+    const desc = r.querySelector('.desc-inp').value.trim() || r.querySelector('.prod-sel').options[r.querySelector('.prod-sel').selectedIndex]?.textContent || '';
     if(!pid && !price) return;
     items.push({productId:pid||null, description:desc, unit, qty, price});
   });
   if(!items.length){ showAlert('حداقل یک قلم اضافه کنید'); return; }
+  if(badItems(items)){ showAlert(badItems(items)); return; }
   const payment = document.getElementById('bPay').value;
   const supplierId = document.getElementById('bSup').value || null;
   if(payment !== 'cash' && !supplierId){
     showAlert('برای خرید نسیه یا چکی، ابتدا یک تأمین‌کننده انتخاب کنید یا با دکمهٔ + بسازید');
     return;
   }
-  const iso = parseJalaliInputToISO(document.getElementById('bDate').value) || todayISO();
+  const iso = readDate('bDate');
+  if(!iso) return;
   const applyVat = document.getElementById('bApplyVat')?.checked !== false;
   const cashAccount = document.getElementById('bCashAcc')?.value || 'cash';
   let checkInfo = null;
@@ -928,6 +951,7 @@ function addProduct(){
   save(); render();
 }
 function delProduct(id){
+  if([...DB.sales,...DB.purchases].some(d=>(d.items||[]).some(i=>i.productId===id))){ showAlert('این کالا در فاکتورها استفاده شده و قابل حذف نیست.'); return; }
   showConfirm('حذف شود؟', ()=>{
     DB.products = DB.products.filter(p=>p.id!==id);
     save(); render();
@@ -966,6 +990,7 @@ function addCustomer(){
   save(); render();
 }
 function delCustomer(id){
+  if(DB.sales.some(x=>x.customerId===id) || DB.checks.some(x=>x.partyId===id) || DB.journal.some(l=>l.subsidiaryId===id)){ showAlert('این مشتری سابقه دارد و قابل حذف نیست.'); return; }
   showConfirm('حذف شود؟', ()=>{
     DB.customers = DB.customers.filter(c=>c.id!==id);
     save(); render();
@@ -997,6 +1022,7 @@ function addSupplier(){
   save(); render();
 }
 function delSupplier(id){
+  if(DB.purchases.some(x=>x.supplierId===id) || DB.checks.some(x=>x.partyId===id) || DB.journal.some(l=>l.subsidiaryId===id)){ showAlert('این تأمین‌کننده سابقه دارد و قابل حذف نیست.'); return; }
   showConfirm('حذف شود؟', ()=>{
     DB.suppliers = DB.suppliers.filter(s=>s.id!==id);
     save(); render();
@@ -1214,6 +1240,7 @@ function pageTreasury(){
           <option value="other">سایر</option>
           <option value="customer">مشتری</option>
           <option value="supplier">تأمین‌کننده</option>
+          <option value="owner">سرمایه / برداشت مالک</option>
         </select></div>
         <div class="fg-item hidden" id="trPartyWrap"><label>طرف حساب</label><select id="trParty"></select></div>
       </div>
@@ -1268,7 +1295,7 @@ function onTreasuryPartyTypeChange(){
   const wrap = document.getElementById('trPartyWrap');
   const sel = document.getElementById('trParty');
   if(!wrap || !sel) return;
-  if(pt === 'other'){ wrap.classList.add('hidden'); sel.innerHTML=''; }
+  if(pt === 'other' || pt === 'owner'){ wrap.classList.add('hidden'); sel.innerHTML=''; }
   else {
     wrap.classList.remove('hidden');
     if(pt === 'customer'){
@@ -1325,7 +1352,8 @@ function confirmDeleteTreasuryEntry(entryId){
 }
 function saveTreasuryForm(){
   const mode = document.getElementById('trMode').value;
-  const date = parseJalaliInputToISO(document.getElementById('trDate').value) || todayISO();
+  const date = readDate('trDate');
+  if(!date) return;
   const amount = num(document.getElementById('trAmt').value);
   const description = document.getElementById('trDesc').value.trim();
   if(!amount || amount <= 0){ showAlert('مبلغ را وارد کنید'); return; }
@@ -1338,7 +1366,7 @@ function saveTreasuryForm(){
   } else {
     account = document.getElementById('trAccount').value;
     partyType = document.getElementById('trPartyType').value;
-    if(partyType !== 'other'){
+    if(partyType !== 'other' && partyType !== 'owner'){
       partyId = document.getElementById('trParty').value || null;
       if(!partyId){ showAlert('طرف حساب را انتخاب کنید'); return; }
     }
@@ -1750,7 +1778,8 @@ function pageSettings(){
   </div>`;
 }
 function saveSettings(){
-  DB.settings.vatRate = num(document.getElementById('setVat').value) || 10;
+  const vatRaw = document.getElementById('setVat').value.trim();
+  DB.settings.vatRate = vatRaw === '' ? 10 : num(vatRaw);
   DB.settings.groqKey = document.getElementById('setKey').value.trim();
   DB.settings.model = document.getElementById('setModel').value;
   DB.settings.storeName = document.getElementById('setStoreName').value.trim() || 'فروشگاه ودودیان';
@@ -1804,7 +1833,7 @@ async function enableNotifications(){
 
 // ================== پشتیبان‌گیری ==================
 function exportBackup(){
-  const json = JSON.stringify(DB, null, 2);
+  const json = JSON.stringify({...DB, settings:{...DB.settings, groqKey:''}}, null, 2);
   try {
     const blob = new Blob([json], {type:'application/json'});
     const url = URL.createObjectURL(blob);
@@ -1889,7 +1918,8 @@ function restoreFromText(){
     });
     data.settings = Object.assign({}, DEFAULT_SETTINGS, data.settings || {});
     if(!Array.isArray(data.settings.modelsCache)) data.settings.modelsCache = [];
-    DB = data; save(); closeModal(); applySettingsUI(); render();
+    data.settings.groqKey = data.settings.groqKey || DB.settings.groqKey;
+      DB = data; save(); closeModal(); applySettingsUI(); render();
     showAlert('✅ اطلاعات بازگردانی شد');
   } catch(err){
     showAlert('❌ خطا: ' + err.message);
@@ -1908,6 +1938,7 @@ function importBackup(ev){
       });
       data.settings = Object.assign({}, DEFAULT_SETTINGS, data.settings || {});
       if(!Array.isArray(data.settings.modelsCache)) data.settings.modelsCache = [];
+      data.settings.groqKey = data.settings.groqKey || DB.settings.groqKey;
       DB = data; save(); applySettingsUI(); render();
       showAlert('✅ اطلاعات بازگردانی شد');
     } catch(err){ showAlert('خطا: '+err.message); }
@@ -2244,6 +2275,7 @@ function openSaleReturnModal(saleId){
           <div class="fg-item"><label>نحوه برگشت وجه</label><select id="retRefund">
             <option value="credit" ${defaultRefund==='credit'?'selected':''}>بستانکار کردن مشتری (کاهش بدهی)</option>
             <option value="cash" ${defaultRefund==='cash'?'selected':''}>بازگشت نقدی از صندوق</option>
+            <option value="bank">بازگشت از بانک</option>
           </select></div>
           <div class="fg-item"><label>تاریخ (شمسی)</label><input id="retDate" value="${todayJalali()}"></div>
         </div>
@@ -2265,7 +2297,8 @@ function submitSaleReturn(saleId){
     qtyByIndex[i] = el ? num(el.value) : 0;
   });
   const refund = document.getElementById('retRefund').value;
-  const dateISO = parseJalaliInputToISO(document.getElementById('retDate').value) || todayISO();
+  const dateISO = readDate('retDate');
+  if(!dateISO) return;
   const reason = document.getElementById('retReason').value.trim();
   try {
     processSaleReturn(saleId, qtyByIndex, refund, reason, dateISO);
@@ -2295,6 +2328,7 @@ function openPurchaseReturnModal(purchaseId){
           <div class="fg-item"><label>نحوه برگشت وجه</label><select id="pretRefund">
             <option value="credit" ${defaultRefund==='credit'?'selected':''}>کاهش بدهی به تأمین‌کننده</option>
             <option value="cash" ${defaultRefund==='cash'?'selected':''}>دریافت نقدی به صندوق</option>
+            <option value="bank">دریافت به بانک</option>
           </select></div>
           <div class="fg-item"><label>تاریخ (شمسی)</label><input id="pretDate" value="${todayJalali()}"></div>
         </div>
@@ -2316,7 +2350,8 @@ function submitPurchaseReturn(purchaseId){
     qtyByIndex[i] = el ? num(el.value) : 0;
   });
   const refund = document.getElementById('pretRefund').value;
-  const dateISO = parseJalaliInputToISO(document.getElementById('pretDate').value) || todayISO();
+  const dateISO = readDate('pretDate');
+  if(!dateISO) return;
   const reason = document.getElementById('pretReason').value.trim();
   try {
     processPurchaseReturn(purchaseId, qtyByIndex, refund, reason, dateISO);
@@ -2389,7 +2424,7 @@ function openCustomerStatement(cid){
   if(!cust){ showAlert('مشتری پیدا نشد'); return; }
   const lines = DB.journal
     .map((l,idx)=>({l,idx}))
-    .filter(x=>x.l.subsidiaryType==='customer' && x.l.subsidiaryId===cid)
+    .filter(x=>x.l.accountCode==='1031' && x.l.subsidiaryType==='customer' && x.l.subsidiaryId===cid)
     .sort((a,b)=> (a.l.date||'').localeCompare(b.l.date||'') || a.idx-b.idx);
   const openInv = getOpenCreditSales(cid);
   const showStamp = DB.settings.showStampSignature !== false;
@@ -2457,7 +2492,8 @@ function openSettleModal(saleId, reopenCustomerId){
 function submitSettle(saleId, reopenCustomerId){
   const amount = num(document.getElementById('settleAmt').value);
   const account = document.getElementById('settleAcc').value;
-  const dateISO = parseJalaliInputToISO(document.getElementById('settleDate').value) || todayISO();
+  const dateISO = readDate('settleDate');
+  if(!dateISO) return;
   const desc = document.getElementById('settleDesc').value.trim();
   try {
     settleSaleInvoice(saleId, amount, account, dateISO, desc || 'تسویه فاکتور');
@@ -2718,7 +2754,7 @@ function exportCustomerStatementCSV(cid){
   if(!cust) return;
   const lines = DB.journal
     .map((l,idx)=>({l,idx}))
-    .filter(x=>x.l.subsidiaryType==='customer' && x.l.subsidiaryId===cid)
+    .filter(x=>x.l.accountCode==='1031' && x.l.subsidiaryType==='customer' && x.l.subsidiaryId===cid)
     .sort((a,b)=> (a.l.date||'').localeCompare(b.l.date||'') || a.idx-b.idx);
   const rows = [['صورتحساب '+cust.name],[],['تاریخ','شرح','بدهکار','بستانکار','مانده']];
   let bal = 0;

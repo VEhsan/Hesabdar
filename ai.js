@@ -125,7 +125,7 @@ function renderSalePurchaseParseResult(obj, type){
   }
   return `<div class="ai-result">
     <b>✅ نتیجه استخراج:</b><br>
-    📅 تاریخ: <b>${obj._jalali}</b> <span class="muted">(${esc(obj.date_text||'امروز')})</span><br>
+    📅 تاریخ: <b>${obj._jalali}</b>${dateWarn(obj._badDate)}${obj._badDue?'<br>⚠️ سررسید چک نامشخص بود و خالی ماند.':''} <span class="muted">(${esc(obj.date_text||'امروز')})</span><br>
     👤 طرف حساب: <b>${esc(obj.party_name||'—')}</b><br>
     💳 نوع پرداخت: <b>${pay}</b>${checkHtml}<br>
     📦 اقلام:
@@ -144,7 +144,7 @@ function renderCheckParseResult(c){
     شماره صیادی: <b>${esc(c.sayad||'—')}</b><br>
     بانک: <b>${esc(c.bank||'—')}</b><br>
     مبلغ: <b class="num">${fmt(c.amount||0)}</b> تومان<br>
-    تاریخ ثبت: <b>${c._jalali}</b><br>
+    تاریخ ثبت: <b>${c._jalali}</b>${dateWarn(c._badDate)}<br>
     تاریخ سررسید: <b>${c._dueJalali || '—'}</b><br>
     طرف حساب: <b>${esc(c.party_name||'—')}</b><br>
     توضیح: ${esc(c.description||'—')}<br><br>
@@ -163,11 +163,18 @@ function renderTreasuryParseResult(t){
     نوع: <b>${dirTxt}</b><br>
     محل: <b>${accTxt}</b><br>
     مبلغ: <b class="num">${fmt(t.amount||0)}</b> تومان<br>
-    تاریخ: <b>${t._jalali}</b><br>
+    تاریخ: <b>${t._jalali}</b>${dateWarn(t._badDate)}<br>
     طرف حساب: <b>${esc(partyTxt)}</b><br>
     توضیح: ${esc(t.description||'—')}<br><br>
     <button class="success sm" onclick='aiExecute(window._lastParsed, window._lastType)'>✅ ثبت</button>
   </div>`;
+}
+
+function aiNum(v){
+  return Number(toEnDigits(String(v??'')).replace(/[^\d.]/g,'')) || 0;
+}
+function dateWarn(bad){
+  return bad ? '<br>⚠️ <b>تاریخ متن را متوجه نشدم و «امروز» گذاشتم؛ قبل از ثبت بررسی کنید.</b>' : '';
 }
 
 // ================== تحلیل متن ==================
@@ -249,16 +256,18 @@ async function aiParse(){
     const dateInfo = resolvePersianDate(obj.date_text || 'امروز');
     obj._jalali = dateInfo.jalali;
     obj._iso = dateInfo.gregorian;
+    obj._badDate = dateInfo.unknown;
     (obj.items||[]).forEach(it=>{
       if(!it.unit) it.unit = 'عدد';
-      if(!it.quantity) it.quantity = 1;
-      if(!it.unit_price) it.unit_price = 0;
+      it.quantity = aiNum(it.quantity) || 1;
+      it.unit_price = aiNum(it.unit_price);
     });
     if(obj.check){
       const dueInfo = resolvePersianDate(obj.check.due_date_text || obj.date_text || 'امروز');
       obj.check._dueISO = obj.check.due_date_text ? dueInfo.gregorian : '';
       obj.check._dueJalali = obj.check._dueISO ? gregorianToJalali(obj.check._dueISO) : '';
       if(!obj.check.number) obj.check.number = '';
+      if(obj.check.due_date_text && dueInfo.unknown){ obj.check._dueISO=''; obj.check._dueJalali=''; obj._badDue = true; }
     }
     window._lastParsed = obj;
     window._lastType = type;
@@ -268,9 +277,12 @@ async function aiParse(){
     const dateInfo = resolvePersianDate(c.date_text || 'امروز');
     c._iso = dateInfo.gregorian;
     c._jalali = dateInfo.jalali;
+    c.amount = aiNum(c.amount);
+    c._badDate = dateInfo.unknown;
     const dueInfo = resolvePersianDate(c.due_date_text || c.date_text || 'امروز');
     c._dueISO = c.due_date_text ? dueInfo.gregorian : '';
     c._dueJalali = c._dueISO ? gregorianToJalali(c._dueISO) : '';
+    if(c.due_date_text && dueInfo.unknown){ c._dueISO=''; c._dueJalali=''; c._badDate = true; }
     c.type = c.type === 'payable' ? 'payable' : 'receivable';
     window._lastParsed = c;
     window._lastType = 'check';
@@ -280,6 +292,8 @@ async function aiParse(){
     const dateInfo = resolvePersianDate(t.date_text || 'امروز');
     t._iso = dateInfo.gregorian;
     t._jalali = dateInfo.jalali;
+    t.amount = aiNum(t.amount);
+    t._badDate = dateInfo.unknown;
     t.direction = t.direction === 'out' ? 'out' : 'in';
     t.account = t.account === 'bank' ? 'bank' : 'cash';
     window._lastParsed = t;
@@ -290,7 +304,13 @@ async function aiParse(){
 
 // ================== ثبت نتیجه در دیتابیس ==================
 async function aiExecute(parsed, type){
+  if(!parsed) return;
+  if((type==='check' || type==='treasury') && !(parsed.amount > 0)){ showAlert('مبلغ مشخص نیست'); return; }
+  if((type==='sale' || type==='purchase') && !(parsed.items||[]).some(i=>i.description)){ showAlert('هیچ کالایی در متن پیدا نشد'); return; }
   if(type==='sale' || type==='purchase'){
+    if((parsed.payment_type==='credit' || parsed.payment_type==='check') && !parsed.party_name){
+      showAlert('برای نسیه یا چک باید نام طرف حساب در متن باشد'); return;
+    }
     let partyId = null;
     if(parsed.party_name){
       if(type==='sale'){
@@ -370,14 +390,15 @@ async function aiExecute(parsed, type){
         partyId = s.id; partyType = 'supplier';
       }
     }
-    postTreasury({
+    const eid = postTreasury({
       direction: t.direction, account: t.account, amount: t.amount||0,
       date: t._iso||todayISO(), partyType, partyId, description: t.description||''
     });
     if(t.direction === 'in' && partyType === 'customer' && partyId){
-      allocateCustomerPayment(partyId, t.amount||0, 'treasury', null, t._iso||todayISO(), t.description||'دریافت از مشتری');
+      allocateCustomerPayment(partyId, t.amount||0, 'treasury', eid, t._iso||todayISO(), t.description||'دریافت از مشتری');
     }
   }
+  window._lastParsed = null; // جلوگیری از ثبت دوباره
   showAlert('✅ ثبت شد! سند حسابداری ایجاد شد.');
   const aiOut = document.getElementById('aiOut');
   if(aiOut) aiOut.innerHTML = '';
